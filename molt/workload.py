@@ -6,6 +6,12 @@ opinion. The split into training and held-out cases is fixed by a hash of the
 question id, and two whole families are kept out of training altogether so the
 gate can also check that a new model did not get worse at things it never
 practised.
+
+The trainable families are realistic business-analytics questions (medians,
+top-N per group, window ranking, period-over-period growth, regular-customer
+revenue, concentration among top customers) that a small model often gets
+wrong while a large model usually gets right. Every question states its
+rounding, tie-breaking and output shape, and both models see the same prompt.
 """
 
 from __future__ import annotations
@@ -23,6 +29,8 @@ MONTHS = [("January", "2026-01"), ("February", "2026-02"), ("March", "2026-03"),
 QUARTERS = [("Q1", "2026-01-01", "2026-04-01"), ("Q2", "2026-04-01", "2026-07-01"),
             ("Q3", "2026-07-01", "2026-10-01"), ("Q4", "2026-10-01", "2027-01-01")]
 REV = "s.qty * p.unit_price * (1 - s.discount)"
+BASE = "FROM sales s JOIN products p ON p.product_id = s.product_id JOIN stores st ON st.store_id = s.store_id"
+BASKET = "A basket is all sales rows by the same customer at the same store on the same day."
 
 
 @dataclass(frozen=True)
@@ -48,6 +56,11 @@ def _q(s: str) -> str:
     return s.replace("'", "''")
 
 
+def _poss(name: str) -> str:
+    """Possessive form: "GRA Stores' revenue", "Yaba Market's revenue"."""
+    return name + ("'" if name.endswith("s") else "'s")
+
+
 def _store_names():
     return [(s[1], s[2]) for s in shopdb.STORES]
 
@@ -66,79 +79,107 @@ def generate(conn=None) -> list[Case]:
     stores = _store_names()
     names = _customer_names(conn)
 
-    for (city, (mname, m)) in itertools.product(cities, MONTHS):
-        cases.append(Case(_cid("city_revenue", city, m), "city_revenue",
-            f"What was total revenue at the {city} store in {mname} 2026, in naira, rounded to the nearest naira?",
-            f"SELECT ROUND(SUM({REV})) FROM sales s JOIN products p ON p.product_id = s.product_id "
-            f"JOIN stores st ON st.store_id = s.store_id WHERE st.city = '{city}' AND substr(s.sold_on,1,7) = '{m}'",
-            tags=("join", "discount", "date")))
+    # Median customer spend at a store in a quarter.
+    for city, (qn, a, b) in itertools.product(cities, QUARTERS[:3]):
+        cases.append(Case(_cid("median_spend", city, qn), "median_spend",
+            f"Among customers who bought at the {city} store in {qn} 2026, what was the median of each customer's "
+            f"total revenue at that store in {qn} 2026, in naira, to 2 decimal places? If the number of such customers "
+            f"is even, the median is the average of the two middle values.",
+            f"WITH t AS (SELECT s.customer_id, SUM({REV}) v {BASE} WHERE st.city = '{city}' AND s.sold_on >= '{a}' "
+            f"AND s.sold_on < '{b}' GROUP BY s.customer_id), "
+            f"o AS (SELECT v, ROW_NUMBER() OVER (ORDER BY v) rn, COUNT(*) OVER () n FROM t) "
+            f"SELECT ROUND(AVG(v), 2) FROM o WHERE rn IN ((n+1)/2, (n+2)/2)",
+            tags=("join", "discount", "median", "window")))
 
-    for (cat, (qn, a, b)) in itertools.product(cats, QUARTERS):
-        cases.append(Case(_cid("top_product", cat, qn), "top_product",
-            f"Which {cat} product sold the most units in {qn} 2026?",
-            f"SELECT p.name FROM sales s JOIN products p ON p.product_id = s.product_id "
-            f"WHERE p.category = '{_q(cat)}' AND s.sold_on >= '{a}' AND s.sold_on < '{b}' "
-            f"GROUP BY p.product_id ORDER BY SUM(s.qty) DESC, p.name LIMIT 1",
-            ordered=True, tags=("join", "group", "date")))
+    # Revenue from customers who bought in every month of a quarter.
+    for (sname, _), (qn, a, b) in itertools.product(stores, QUARTERS):
+        cases.append(Case(_cid("quarter_regulars_revenue", sname, qn), "quarter_regulars_revenue",
+            f"What was the total revenue at {sname} in {qn} 2026 from customers who bought at {sname} in each of the "
+            f"three calendar months of {qn} 2026, in naira, rounded to the nearest naira?",
+            f"WITH reg AS (SELECT s.customer_id {BASE} WHERE st.name = '{_q(sname)}' AND s.sold_on >= '{a}' "
+            f"AND s.sold_on < '{b}' GROUP BY s.customer_id HAVING COUNT(DISTINCT substr(s.sold_on,1,7)) = 3) "
+            f"SELECT ROUND(SUM({REV})) {BASE} WHERE st.name = '{_q(sname)}' AND s.sold_on >= '{a}' AND s.sold_on < '{b}' "
+            f"AND s.customer_id IN (SELECT customer_id FROM reg)",
+            tags=("join", "discount", "group", "having", "subquery")))
 
-    for (city, year) in itertools.product(cities, [2024, 2025, 2026]):
-        cases.append(Case(_cid("customers_joined", city, year), "customers_joined",
-            f"How many customers from {city} joined before {year}?",
-            f"SELECT COUNT(*) FROM customers WHERE city = '{city}' AND joined_on < '{year}-01-01'",
-            tags=("date",)))
+    # Top product per store (top-1 per group).
+    for mname, m in MONTHS:
+        cases.append(Case(_cid("top_per_store", m), "top_per_store",
+            f"For each store, which product earned the most revenue at that store in {mname} 2026? Return one row per "
+            f"store with the store name and the product name, ordered by store name. If products tie on revenue within "
+            f"a store, pick the product name that comes first alphabetically.",
+            f"WITH r AS (SELECT st.name sn, p.name pn, SUM({REV}) rev {BASE} WHERE substr(s.sold_on,1,7) = '{m}' "
+            f"GROUP BY st.store_id, p.product_id), "
+            f"k AS (SELECT sn, pn, ROW_NUMBER() OVER (PARTITION BY sn ORDER BY rev DESC, pn) rn FROM r) "
+            f"SELECT sn, pn FROM k WHERE rn = 1 ORDER BY sn",
+            ordered=True, tags=("join", "discount", "window", "top_n_per_group")))
 
-    for (sname, _), (mname, m) in itertools.product(stores, MONTHS):
-        cases.append(Case(_cid("avg_qty", sname, m), "avg_qty",
-            f"What was the average quantity per sale at {sname} in {mname} 2026, to 2 decimal places?",
-            f"SELECT ROUND(AVG(s.qty), 2) FROM sales s JOIN stores st ON st.store_id = s.store_id "
-            f"WHERE st.name = '{_q(sname)}' AND substr(s.sold_on,1,7) = '{m}'",
-            tags=("join", "date")))
+    # Rank of a category within a store (DENSE_RANK).
+    for (sname, _), (qn, a, b), cat in itertools.product(stores, QUARTERS, cats[::2]):
+        cases.append(Case(_cid("category_rank_in_store", sname, qn, cat), "category_rank_in_store",
+            f"At {sname} in {qn} 2026, rank the product categories by revenue from highest to lowest, giving 1 to the "
+            f"highest. Categories with equal revenue share the same rank and the next rank continues without gaps "
+            f"(for example 1, 2, 2, 3). What rank did {cat} have?",
+            f"WITH r AS (SELECT p.category cat, SUM({REV}) rev {BASE} WHERE st.name = '{_q(sname)}' "
+            f"AND s.sold_on >= '{a}' AND s.sold_on < '{b}' GROUP BY p.category), "
+            f"k AS (SELECT cat, DENSE_RANK() OVER (ORDER BY rev DESC) rk FROM r) SELECT rk FROM k WHERE cat = '{_q(cat)}'",
+            tags=("join", "discount", "window", "rank")))
 
-    for (mname, m) in MONTHS:
-        cases.append(Case(_cid("best_store", m), "best_store",
-            f"Which store had the highest revenue in {mname} 2026?",
-            f"SELECT st.name FROM sales s JOIN products p ON p.product_id = s.product_id "
-            f"JOIN stores st ON st.store_id = s.store_id WHERE substr(s.sold_on,1,7) = '{m}' "
-            f"GROUP BY st.store_id ORDER BY SUM({REV}) DESC LIMIT 1",
-            ordered=True, tags=("join", "discount", "group", "date")))
+    # Revenue concentration: top 3 customers.
+    for (sname, _), (qn, a, b) in itertools.product(stores, QUARTERS):
+        cases.append(Case(_cid("top3_customer_share", sname, qn), "top3_customer_share",
+            f"What percentage of {_poss(sname)} revenue in {qn} 2026 came from its 3 highest-spending customers there "
+            f"in {qn} 2026, to 1 decimal place? A customer's spending is their total revenue at that store in that quarter.",
+            f"WITH t AS (SELECT s.customer_id, SUM({REV}) v {BASE} WHERE st.name = '{_q(sname)}' AND s.sold_on >= '{a}' "
+            f"AND s.sold_on < '{b}' GROUP BY s.customer_id) "
+            f"SELECT ROUND(100.0 * (SELECT SUM(v) FROM (SELECT v FROM t ORDER BY v DESC LIMIT 3)) / SUM(v), 1) FROM t",
+            tags=("join", "discount", "group", "top_n", "share")))
 
-    for (sname, _), n in itertools.product(stores, [3, 5, 8, 12]):
-        cases.append(Case(_cid("repeat_buyers", sname, n), "repeat_buyers",
-            f"How many customers bought from {sname} more than {n} times in 2026?",
-            f"SELECT COUNT(*) FROM (SELECT s.customer_id FROM sales s JOIN stores st ON st.store_id = s.store_id "
-            f"WHERE st.name = '{_q(sname)}' GROUP BY s.customer_id HAVING COUNT(*) > {n})",
-            tags=("join", "group", "having")))
+    # Median basket value.
+    for (sname, _), (qn, a, b) in itertools.product(stores, QUARTERS):
+        cases.append(Case(_cid("median_basket", sname, qn), "median_basket",
+            f"{BASKET} What was the median basket revenue at {sname} in {qn} 2026, in naira, to 2 decimal places? "
+            f"If the number of baskets is even, the median is the average of the two middle values.",
+            f"WITH t AS (SELECT SUM({REV}) v {BASE} WHERE st.name = '{_q(sname)}' AND s.sold_on >= '{a}' "
+            f"AND s.sold_on < '{b}' GROUP BY s.customer_id, s.sold_on), "
+            f"o AS (SELECT v, ROW_NUMBER() OVER (ORDER BY v) rn, COUNT(*) OVER () n FROM t) "
+            f"SELECT ROUND(AVG(v), 2) FROM o WHERE rn IN ((n+1)/2, (n+2)/2)",
+            tags=("join", "discount", "basket", "median")))
 
-    for (cat, (mname, m)) in itertools.product(cats, MONTHS[::2]):
-        cases.append(Case(_cid("category_share", cat, m), "category_share",
-            f"What percentage of {mname} 2026 revenue came from {cat}, to 1 decimal place?",
-            f"SELECT ROUND(100.0 * SUM(CASE WHEN p.category = '{_q(cat)}' THEN {REV} ELSE 0 END) / SUM({REV}), 1) "
-            f"FROM sales s JOIN products p ON p.product_id = s.product_id WHERE substr(s.sold_on,1,7) = '{m}'",
-            tags=("join", "discount", "case", "date")))
+    # Month-over-month growth of a category (LAG).
+    for cat, i in itertools.product(cats, range(1, 11)):
+        pm, (mn, m) = MONTHS[i - 1][0], MONTHS[i]
+        cases.append(Case(_cid("category_mom", cat, m), "category_mom",
+            f"By what percentage did {cat} revenue across all stores change from {pm} to {mn} 2026, to 1 decimal place? "
+            f"Compute (later month minus earlier month) / earlier month, times 100.",
+            f"WITH m AS (SELECT substr(s.sold_on,1,7) mo, SUM({REV}) r FROM sales s JOIN products p "
+            f"ON p.product_id = s.product_id WHERE p.category = '{_q(cat)}' GROUP BY mo), "
+            f"g AS (SELECT mo, 100.0 * (r - LAG(r) OVER (ORDER BY mo)) / LAG(r) OVER (ORDER BY mo) ch FROM m) "
+            f"SELECT ROUND(ch, 1) FROM g WHERE mo = '{m}'",
+            tags=("join", "discount", "window", "growth")))
 
-    for (city, pct) in itertools.product(cities, [5, 10, 15, 20]):
-        cases.append(Case(_cid("discounted_sales", city, pct), "discounted_sales",
-            f"How many sales at the {city} store had a discount above {pct}%?",
-            f"SELECT COUNT(*) FROM sales s JOIN stores st ON st.store_id = s.store_id "
-            f"WHERE st.city = '{city}' AND s.discount > {pct / 100}",
-            tags=("join", "units")))
+    # Month-over-month growth of a store (LAG).
+    for (sname, _), i in itertools.product(stores, range(1, 11)):
+        pm, (mn, m) = MONTHS[i - 1][0], MONTHS[i]
+        cases.append(Case(_cid("mom_growth", sname, m), "mom_growth",
+            f"By what percentage did revenue at {sname} change from {pm} to {mn} 2026, to 1 decimal place? "
+            f"Use (this month minus previous month) / previous month, times 100.",
+            f"WITH m AS (SELECT substr(s.sold_on,1,7) mo, SUM({REV}) r {BASE} WHERE st.name = '{_q(sname)}' GROUP BY mo), "
+            f"g AS (SELECT mo, 100.0 * (r - LAG(r) OVER (ORDER BY mo)) / LAG(r) OVER (ORDER BY mo) ch FROM m) "
+            f"SELECT ROUND(ch, 1) FROM g WHERE mo = '{m}'",
+            tags=("join", "discount", "window", "growth")))
 
-    pairs = [(MONTHS[i], MONTHS[i + 1]) for i in range(0, len(MONTHS) - 1, 2)]
-    for (sname, _), ((m1n, m1), (m2n, m2)) in itertools.product(stores, pairs):
-        cases.append(Case(_cid("mom_change", sname, m1, m2), "mom_change",
-            f"By how many naira did revenue at {sname} change from {m1n} to {m2n} 2026 (later minus earlier, rounded)?",
-            f"SELECT ROUND(SUM(CASE WHEN substr(s.sold_on,1,7) = '{m2}' THEN {REV} ELSE 0 END) - "
-            f"SUM(CASE WHEN substr(s.sold_on,1,7) = '{m1}' THEN {REV} ELSE 0 END)) "
-            f"FROM sales s JOIN products p ON p.product_id = s.product_id JOIN stores st ON st.store_id = s.store_id "
-            f"WHERE st.name = '{_q(sname)}'",
-            tags=("join", "discount", "case", "date")))
+    # Share of revenue from returning customers.
+    for (sname, _), (mname, m) in itertools.product(stores, MONTHS[2:]):
+        cases.append(Case(_cid("returning_share", sname, m), "returning_share",
+            f"What percentage of the revenue at {sname} in {mname} 2026 came from customers who had already bought "
+            f"from {sname} before {mname} 2026, to 1 decimal place?",
+            f"SELECT ROUND(100.0 * SUM(CASE WHEN EXISTS (SELECT 1 FROM sales x WHERE x.customer_id = s.customer_id "
+            f"AND x.store_id = s.store_id AND substr(x.sold_on,1,7) < '{m}') THEN {REV} ELSE 0 END) / SUM({REV}), 1) "
+            f"{BASE} WHERE st.name = '{_q(sname)}' AND substr(s.sold_on,1,7) = '{m}'",
+            tags=("join", "discount", "correlated_subquery", "share")))
 
-    for nm in names[:40]:
-        cases.append(Case(_cid("first_purchase", nm), "first_purchase",
-            f"On what date did {nm} make their first purchase?",
-            f"SELECT MIN(s.sold_on) FROM sales s JOIN customers c ON c.customer_id = s.customer_id WHERE c.name = '{_q(nm)}'",
-            tags=("join",)))
-
+    # ---- never-trained families (unchanged from v0.1) ----
     for city in cities:
         cases.append(Case(_cid("busiest_weekday", city), "busiest_weekday",
             f"Which day of the week had the most sales at the {city} store? Answer with the day name.",
@@ -157,6 +198,8 @@ def generate(conn=None) -> list[Case]:
 
     ids = [c.id for c in cases]
     assert len(ids) == len(set(ids)), "duplicate case ids"
+    qs = [c.question for c in cases]
+    assert len(qs) == len(set(qs)), "duplicate questions"
     return cases
 
 

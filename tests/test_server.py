@@ -37,8 +37,8 @@ def test_ask_and_rate_limit(client):
 
 
 def test_sim_run_and_reset(client):
-    s = client.post("/api/sim/run", json={"n": 150}).json()
-    assert s["stats"]["tasks"] == 150
+    s = client.post("/api/sim/run", json={"n": 300}).json()  # the run seed comes from the clock; 300 tasks always reach the training batch
+    assert s["stats"]["tasks"] == 300
     assert any(e["kind"] == "training_started" for e in client.get("/api/events").json())
     assert client.post("/api/sim/reset").json() == {"ok": True}
     assert client.get("/api/status").json()["stats"]["tasks"] == 0

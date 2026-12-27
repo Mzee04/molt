@@ -2,7 +2,7 @@
 
 This is the run that produces the numbers for the video and the Devpost page. Everything here happens on your own computer with your own Adaption account. Nothing in it is simulated.
 
-Rough cost of the model calls, from Adaption's published prices (credits per 1M tokens): one exam pass is 122 questions, about 350 input and 80 output tokens each, so about 0.06 credits on `qwen3.5-397b` and under 0.01 on `gemma-4-26b-a4b-it`. A 300-request collection costs less than that. Adaption does not publish what an AutoScientist run costs or how long it takes, so check your credit balance before step 5.
+Rough cost of the model calls, from Adaption's published prices (credits per 1M tokens): one exam pass is 139 questions, about 350 input and 80 output tokens each, so about 0.06 credits on `qwen3.5-397b` and under 0.01 on `gemma-4-26b-a4b-it`. A 300-request collection costs less than that. Adaption does not publish what an AutoScientist run costs or how long it takes, so check your credit balance before step 5.
 
 ## 1. Set up
 
@@ -28,7 +28,7 @@ A smaller base model is cheaper to serve in step 7. If the list has a text model
 python -m molt baseline
 ```
 
-This asks both hosted models every exam question (77 held-out, 45 from never-trained families) and prints their pass rates. If the cheap model already passes nearly everything, there is little to learn; try `export MOLT_STUDENT_MODEL=qwen4-35b-a3b` or another cheap hosted model and run it again.
+This asks both hosted models every exam question (94 held-out, 45 from never-trained families) and prints their pass rates. If the cheap model already passes nearly everything, there is little to learn; try `export MOLT_STUDENT_MODEL=qwen4-35b-a3b` or another cheap hosted model and run it again.
 
 ## 4. Collect mistakes
 

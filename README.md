@@ -27,9 +27,9 @@ The web app shows a banner in simulated mode, every simulated gate report says s
 
 Molt wraps any agent whose answers can be checked. The demo agent answers questions about a seeded retail database (five shops in Lagos, Abuja, Ibadan, Port Harcourt and Kano; 40 products, 300 customers, about 4,800 sales in 2026) by writing SQLite queries.
 
-- **346 questions** from 12 families, each with a hand-written gold query. A verdict is computed by running the model's query read-only and comparing rows with the gold query's rows, so it is a fact about the database, not a model's opinion.
-- **Traffic** is the 224 training-side questions in a shuffled stream.
-- **The exam** is 77 held-out questions from the same families plus 45 from two families that never appear in training. Exam questions are never kept as mistakes, and every training batch is checked against them by id and by near-identical wording before it leaves Molt.
+- **346 questions** from 11 families, each with a hand-written gold query. A verdict is computed by running the model's query read-only and comparing rows with the gold query's rows, so it is a fact about the database, not a model's opinion.
+- **Traffic** is the 207 training-side questions in a shuffled stream.
+- **The exam** is 94 held-out questions from the same families plus 45 from two families that never appear in training. Exam questions are never kept as mistakes, and every training batch is checked against them by id and by near-identical wording before it leaves Molt.
 - **Typed questions** in "Try to break it" have no gold query, so they are checked against the big model's answer and labelled "checked against: big model's answer". Their mistakes are kept for review but not trained on unless `MOLT_TRAIN_ON_TYPED=1`, because anyone can type into a public demo and the big model can be wrong.
 
 ## Architecture

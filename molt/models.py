@@ -171,9 +171,11 @@ class SimUnsupported(Exception):
 
 # Starting skill of the simulated cheap model, by question family.
 SIM_BASE_SKILL = {
-    "city_revenue": 0.45, "top_product": 0.70, "customers_joined": 0.92, "avg_qty": 0.80,
-    "best_store": 0.50, "repeat_buyers": 0.62, "category_share": 0.35, "discounted_sales": 0.40,
-    "mom_change": 0.30, "first_purchase": 0.90, "busiest_weekday": 0.55, "distinct_products": 0.85,
+    # Roughly the live gemma-4-26b-a4b-it pass rate per family on the hardened workload.
+    "median_spend": 0.40, "quarter_regulars_revenue": 0.20, "top_per_store": 0.33,
+    "category_rank_in_store": 0.79, "top3_customer_share": 0.29, "median_basket": 0.57,
+    "category_mom": 0.82, "mom_growth": 0.44, "returning_share": 0.87,
+    "busiest_weekday": 0.33, "distinct_products": 1.0,
 }
 SIM_TEACHER_SKILL = 0.97
 
