@@ -10,6 +10,7 @@ learned the training cases by heart and got worse elsewhere is stopped.
 from __future__ import annotations
 
 import os
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 
@@ -64,6 +65,7 @@ class GateReport:
     reasons: list[str] = field(default_factory=list)
     mode: str = "live"
     per_case: list[dict] = field(default_factory=list)
+    per_family: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -90,6 +92,36 @@ def score(conn, model, cases, gold_cache) -> tuple[list[bool], list[float | None
         costs.append(a.cost)
         rows.append({"case": case.id, "family": case.family, "passed": v.passed, "reason": v.reason})
     return passes, costs, rows
+
+
+def _family_breakdown(irows: list[dict], crows: list[dict], *, unseen: bool) -> list[dict]:
+    grouped: dict[str, list[tuple[bool, bool]]] = defaultdict(list)
+    for a, b in zip(irows, crows):
+        grouped[a["family"]].append((bool(a["passed"]), bool(b["passed"])))
+    out = []
+    for fam, pairs in grouped.items():
+        n = len(pairs)
+        ip = sum(1 for i, _ in pairs if i)
+        cp = sum(1 for _, c in pairs if c)
+        b_cnt = sum(1 for i, c in pairs if c and not i)
+        c_cnt = sum(1 for i, c in pairs if i and not c)
+        ir = ip / n if n else 0.0
+        cr = cp / n if n else 0.0
+        out.append({
+            "family": fam,
+            "split": "unseen" if unseen else "heldout",
+            "unseen": unseen,
+            "n": n,
+            "incumbent_pass": ip,
+            "candidate_pass": cp,
+            "incumbent_rate": ir,
+            "candidate_rate": cr,
+            "delta": cr - ir,
+            "b": b_cnt,
+            "c": c_cnt,
+        })
+    out.sort(key=lambda r: (-r["delta"], r["family"]))
+    return out
 
 
 def _cascade_cost(passes, costs, teacher_cost):
@@ -124,14 +156,15 @@ def run_gate(conn, incumbent, candidate, heldout, unseen, gold_cache, teacher_co
     rules = rules or GateRules()
     ih, ihc, irows = score(conn, incumbent, heldout, gold_cache)
     ch, chc, crows = score(conn, candidate, heldout, gold_cache)
-    iu, iuc, _ = score(conn, incumbent, unseen, gold_cache)
-    cu, cuc, _ = score(conn, candidate, unseen, gold_cache)
+    iu, iuc, iunseen = score(conn, incumbent, unseen, gold_cache)
+    cu, cuc, cunseen = score(conn, candidate, unseen, gold_cache)
     held, uns = pair(ih, ch), pair(iu, cu)
     decision, reasons = decide(held, uns, rules)
     per_case = [{"case": a["case"], "family": a["family"], "incumbent": a["passed"], "candidate": b["passed"]}
                 for a, b in zip(irows, crows)]
+    per_family = _family_breakdown(irows, crows, unseen=False) + _family_breakdown(iunseen, cunseen, unseen=True)
     mode = "sim" if "sim" in (incumbent.mode, candidate.mode) else "live"
     return GateReport(incumbent.name, candidate.name, held, uns,
                       _cascade_cost(ih + iu, ihc + iuc, teacher_cost),
                       _cascade_cost(ch + cu, chc + cuc, teacher_cost),
-                      decision, reasons, mode, per_case)
+                      decision, reasons, mode, per_case, per_family)

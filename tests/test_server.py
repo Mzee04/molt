@@ -66,3 +66,29 @@ def test_tampered_recording_is_flagged(tmp_path):
     p.write_text(json.dumps(b))
     got = recording.load(str(p))
     assert not got["intact"]
+
+
+def test_proxy_aware_rate_limit_respects_x_forwarded_for(client):
+    q = client.get("/api/questions?n=4&seed=1").json()["traffic"]
+    h1 = {"X-Forwarded-For": "203.0.113.10, 10.0.0.1"}
+    h2 = {"X-Forwarded-For": "203.0.113.20, 10.0.0.1"}
+    for i in range(3):
+        assert client.post("/api/ask", json={"question": q[i]["question"]}, headers=h1).status_code == 200
+    assert client.post("/api/ask", json={"question": q[0]["question"]}, headers=h1).status_code == 429
+    # A second visitor behind the same proxy gets their own bucket
+    assert client.post("/api/ask", json={"question": q[0]["question"]}, headers=h2).status_code == 200
+
+
+def test_proxy_rate_limit_can_be_disabled(monkeypatch, tmp_path):
+    monkeypatch.setenv("MOLT_MODE", "sim")
+    monkeypatch.setenv("MOLT_DB", ":memory:")
+    monkeypatch.setenv("MOLT_RUNS", str(tmp_path))
+    monkeypatch.setenv("MOLT_PER_IP_PER_MIN", "2")
+    monkeypatch.setenv("MOLT_TRUST_PROXY", "0")
+    from molt import server
+    importlib.reload(server)
+    with TestClient(server.app) as c:
+        q = c.get("/api/questions?n=3&seed=1").json()["traffic"]
+        assert c.post("/api/ask", json={"question": q[0]["question"]}, headers={"X-Forwarded-For": "1.1.1.1"}).status_code == 200
+        assert c.post("/api/ask", json={"question": q[1]["question"]}, headers={"X-Forwarded-For": "2.2.2.2"}).status_code == 200
+        assert c.post("/api/ask", json={"question": q[2]["question"]}, headers={"X-Forwarded-For": "3.3.3.3"}).status_code == 429

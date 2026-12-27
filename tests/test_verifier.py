@@ -58,3 +58,8 @@ def test_teacher_agreement_is_labelled(conn):
     r = v.check(conn, "SELECT 5", reference_rows=[(6,)])
     assert r.reason == "mismatch" and r.source == v.TEACHER
     assert v.check(conn, "SELECT 5").source == v.EXEC_ONLY
+
+
+def test_replace_function_is_allowed_but_replace_statement_is_not(conn):
+    assert v.is_safe("SELECT replace(name, 'a', 'b') FROM stores")
+    assert not v.is_safe("REPLACE INTO stores VALUES (9, 'a', 'b', 'c')")

@@ -90,6 +90,8 @@ class AdaptionTrainer:
             if st.status == "failed":
                 err = getattr(st, "error_data", None)
                 raise RuntimeError(f"Adaption ingestion failed: {getattr(err, 'message', None) or 'unknown error'}")
+            if st.status == "awaiting_input":
+                raise RuntimeError("Adaption dataset is awaiting_input and will not finish ingestion on its own")
             if st.row_count is not None:
                 break
             if time.time() - t0 > self.upload_timeout_s:

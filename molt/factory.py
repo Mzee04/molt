@@ -70,5 +70,6 @@ def build(mode: str | None = None, db_path: str | None = None, batch: int | None
         molt.incumbent = OpenAICompatModel(spec["base_url"], spec["model"], os.environ.get("MOLT_CANDIDATE_API_KEY"),
                                            tuple(spec["price"]) if spec.get("price") else None)
         molt.previous = student
+        molt._restore_monitor()
         molt.store.event("restored", incumbent=molt.incumbent.name)
     return molt

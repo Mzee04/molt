@@ -1,6 +1,6 @@
 import pytest
 
-from fakes import FakeAdaption, FakeHTTP
+from fakes import FakeAdaption, FakeHTTP, NS
 from molt import agent, dataset, shopdb, workload
 from molt.models import (SIM_BASE_SKILL, AdaptionModel, OpenAICompatModel, SimModel, SimUnsupported, cost_credits)
 from molt.trainer import AdaptionTrainer, SimTrainer
@@ -121,3 +121,19 @@ def test_sim_trainer_lifts_only_trained_families(world):
     new = t.trained_model(job, base)
     assert new.p("city_revenue") > base.p("city_revenue")
     assert new.p("busiest_weekday") == base.p("busiest_weekday")
+
+
+def test_awaiting_input_stops_ingestion_wait(tmp_path):
+    class DS:
+        def upload_file(self, path, processing_mode, column_mapping):
+            return NS(dataset_id="ds_await")
+
+        def get_status(self, dataset_id):
+            return NS(status="awaiting_input", row_count=None, error_data=None)
+
+    fake = FakeAdaption({})
+    fake.datasets = DS()
+    t = AdaptionTrainer(client=fake, workdir=str(tmp_path), sleep=lambda s: None)
+    with pytest.raises(RuntimeError, match="awaiting_input"):
+        t.submit(_batch())
+    assert fake.autoscientist.created == []

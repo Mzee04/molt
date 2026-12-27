@@ -30,6 +30,8 @@ class LoopConfig:
     rollback_beta: float = 0.10
     shadow_typed: bool = True          # typed questions also go to the big model, to check the answer
     train_on_unverified: bool = False  # train on mistakes checked only against the big model (typed questions)
+    start_backoff_s: float = 60.0      # base cooldown after a failed training start (doubles per failure)
+    async_train: bool = False          # run trainer.submit in a background worker so web requests don't block
 
 
 class Molt:
@@ -56,8 +58,16 @@ class Molt:
         self.awaiting_candidate: Job | None = None
         self._teacher_costs: list[float] = []
         self.lock = threading.RLock()
-        self.generation = 0
+        self._starting = False
+        self._start_thread: threading.Thread | None = None
         self.failed_in_row = int(self.store.get("failed_in_row", 0) or 0)
+        self._next_train_attempt_at = float(self.store.get("next_train_attempt_at", 0.0) or 0.0)
+        self.generation = 0
+        saved_gen = int(self.store.get("generation", 0) or 0)
+        spec = self.store.get("incumbent_spec")
+        if spec and spec.get("kind") == "openai":
+            self.generation = saved_gen
+        self._restore_monitor()
         saved = self.store.get("job")
         if saved:
             self.job = Job(**saved)
@@ -136,12 +146,14 @@ class Molt:
         if self.monitor is None or self.previous is None:
             return False
         state = self.monitor.update(not passed)
+        self._save_monitor()
         if state == "rollback":
             bad = self.incumbent.name
             self.incumbent, self.previous = self.previous, None
             self.store.put("incumbent_spec", getattr(self.incumbent, "spec", None))
             self.store.event("rolled_back", model=bad, back_to=self.incumbent.name, monitor=self.monitor.to_dict())
             self.monitor = None
+            self._save_monitor()
             return True
         return False
 
@@ -156,22 +168,19 @@ class Molt:
             return unused
         return [m for m in unused if m["verdict_source"] == verifier.GOLD]
 
-    def maybe_train(self) -> bool:
-        if self.job is not None or self.awaiting_candidate is not None:
-            return False
-        unused = self.eligible_mistakes()
-        # after a failed run, wait for more mistakes before spending credits on another
-        if len(unused) < self.config.batch_threshold * (1 + self.failed_in_row):
-            return False
-        batch = dataset.build(unused, self.split.heldout + self.split.unseen)
-        if not batch.rows:
-            return False
-        try:
-            job = self.trainer.submit(batch)
-        except Exception as e:  # noqa: BLE001 - surface any provider error in the timeline
-            self.store.event("training_failed_to_start", error=str(e)[:300])
-            return False
+    def _record_start_failure(self, err: Exception) -> None:
+        self.failed_in_row += 1
+        self.store.put("failed_in_row", self.failed_in_row)
+        backoff = min(3600.0, self.config.start_backoff_s * (2 ** (self.failed_in_row - 1)))
+        self._next_train_attempt_at = time.time() + backoff
+        self.store.put("next_train_attempt_at", self._next_train_attempt_at)
+        self.store.event("training_failed_to_start", error=str(err)[:300],
+                         failed_in_row=self.failed_in_row, retry_after_s=round(backoff, 1))
+
+    def _commit_started_job(self, job: Job, batch: dataset.Batch) -> None:
         self.job = job
+        self._next_train_attempt_at = 0.0
+        self.store.put("next_train_attempt_at", None)
         self._save()
         self.store.mark_used(batch.mistake_ids, job.run_id)
         self.store.event("training_started", run_id=job.run_id, dataset_id=job.dataset_id, mode=job.mode,
@@ -179,7 +188,47 @@ class Molt:
                          dropped_exact=batch.dropped_exact, dropped_near=batch.dropped_near,
                          augmentation_domain_rows=batch.augmentation_domain_rows,
                          augmentation_general_rows=batch.augmentation_general_rows)
-        return True
+
+    def _submit_worker(self, batch: dataset.Batch) -> None:
+        try:
+            job = self.trainer.submit(batch)
+        except Exception as e:  # noqa: BLE001 - surface any provider error in the timeline
+            with self.lock:
+                self._starting = False
+                self._record_start_failure(e)
+            return
+        with self.lock:
+            self._starting = False
+            self._commit_started_job(job, batch)
+
+    def maybe_train(self) -> bool:
+        with self.lock:
+            if self.job is not None or self.awaiting_candidate is not None or self._starting:
+                return False
+            if self._next_train_attempt_at and time.time() < self._next_train_attempt_at:
+                return False
+            unused = self.eligible_mistakes()
+            # after a failed run or failed start, wait for more mistakes before spending credits on another
+            if len(unused) < self.config.batch_threshold * (1 + self.failed_in_row):
+                return False
+            batch = dataset.build(unused, self.split.heldout + self.split.unseen)
+            if not batch.rows:
+                return False
+            if self.config.async_train:
+                self._starting = True
+                self.store.event("training_submitting", rows=len(batch.rows),
+                                 effective_rows=batch.effective_rows, families=batch.families)
+                t = threading.Thread(target=self._submit_worker, args=(batch,), daemon=True)
+                self._start_thread = t
+                t.start()
+                return True
+            try:
+                job = self.trainer.submit(batch)
+            except Exception as e:  # noqa: BLE001 - surface any provider error in the timeline
+                self._record_start_failure(e)
+                return False
+            self._commit_started_job(job, batch)
+            return True
 
     def tick(self) -> dict | None:
         """Check on a running training job; gate the result when it lands."""
@@ -205,6 +254,8 @@ class Molt:
                 return {"status": job.status}
             self.failed_in_row = 0
             self.store.put("failed_in_row", 0)
+            self._next_train_attempt_at = 0.0
+            self.store.put("next_train_attempt_at", None)
             cand = self.candidate_factory(job, self.incumbent) if self.candidate_factory else None
             if cand is None:
                 self.awaiting_candidate = job
@@ -234,7 +285,8 @@ class Molt:
                              heldout_incumbent=rep.heldout.incumbent_rate, heldout_candidate=rep.heldout.candidate_rate,
                              p_value=rep.heldout.p_value, b=rep.heldout.b, c=rep.heldout.c,
                              unseen_incumbent=rep.unseen.incumbent_rate, unseen_candidate=rep.unseen.candidate_rate,
-                             cost_incumbent=rep.incumbent_cost_per_task, cost_candidate=rep.candidate_cost_per_task)
+                             cost_incumbent=rep.incumbent_cost_per_task, cost_candidate=rep.candidate_cost_per_task,
+                             per_family=rep.per_family)
             if rep.decision == "promote":
                 self.previous, self.incumbent = self.incumbent, cand
                 self.generation += 1
@@ -244,6 +296,7 @@ class Molt:
                 p1 = min(0.97, p0 + self.config.rollback_slack)
                 self.monitor = SPRT(p0, p1, self.config.rollback_alpha, self.config.rollback_beta)
                 self.store.put("incumbent_spec", getattr(cand, "spec", None))
+                self._save()
                 self.store.event("promoted", model=cand.name, replaced=self.previous.name, monitor=self.monitor.to_dict())
             else:
                 self.store.event("rejected", model=cand.name, kept=self.incumbent.name)
@@ -252,19 +305,52 @@ class Molt:
     def _save(self) -> None:
         self.store.put("job", self.job.to_dict() if self.job else None)
         self.store.put("awaiting", self.awaiting_candidate.to_dict() if self.awaiting_candidate else None)
+        self.store.put("generation", self.generation)
+        self._save_monitor()
+
+    def _save_monitor(self) -> None:
+        if self.monitor is None:
+            self.store.put("monitor", None)
+            return
+        d = self.monitor.to_dict()
+        d.update(alpha=self.monitor.alpha, beta=self.monitor.beta, llr=self.monitor.llr)
+        self.store.put("monitor", d)
+
+    def _restore_monitor(self) -> None:
+        """A promoted model keeps being watched after a restart. Only meaningful when the
+        promoted endpoint itself was restored; a simulated promotion is not persisted."""
+        saved = self.store.get("monitor")
+        spec = self.store.get("incumbent_spec")
+        if not saved or not spec or spec.get("kind") != "openai":
+            return
+        current = getattr(self.incumbent, "spec", None)
+        if not isinstance(current, dict) or current.get("kind") != "openai" or current.get("model") != spec.get("model"):
+            return
+        mon = SPRT(saved["p0"], saved["p1"], saved.get("alpha", self.config.rollback_alpha),
+                   saved.get("beta", self.config.rollback_beta))
+        mon.llr = float(saved.get("llr", 0.0))
+        mon.n = int(saved.get("n", 0))
+        mon.failures = int(saved.get("failures", 0))
+        mon.accepted_rounds = int(saved.get("accepted_rounds", 0))
+        self.monitor = mon
 
     # -------------------------------------------------------------- status
 
     def status(self) -> dict:
-        unused = len(self.eligible_mistakes())
-        held = len(self.store.mistakes(unused_only=True)) - unused
-        return {"mode": self.mode, "mistakes_held_for_review": held, "incumbent": self.incumbent.name, "teacher": self.teacher.name,
-                "previous": self.previous.name if self.previous else None, "generation": self.generation,
-                "stats": self.store.trace_stats(), "mistakes_waiting": unused,
-                "batch_threshold": self.config.batch_threshold,
-                "job": self.job.to_dict() if self.job else None,
-                "awaiting_candidate": self.awaiting_candidate.to_dict() if self.awaiting_candidate else None,
-                "monitor": self.monitor.to_dict() if self.monitor else None,
-                "last_report": self.last_report.to_dict() if self.last_report else self.store.get("last_report"),
-                "heldout_cases": len(self.split.heldout), "unseen_cases": len(self.split.unseen),
-                "train_cases": len(self.split.train), "time": time.time()}
+        with self.lock:
+            unused = len(self.eligible_mistakes())
+            held = len(self.store.mistakes(unused_only=True)) - unused
+            return {"mode": self.mode, "mistakes_held_for_review": held, "incumbent": self.incumbent.name,
+                    "teacher": self.teacher.name,
+                    "previous": self.previous.name if self.previous else None, "generation": self.generation,
+                    "stats": self.store.trace_stats(), "mistakes_waiting": unused,
+                    "batch_threshold": self.config.batch_threshold,
+                    "training_starting": self._starting,
+                    "failed_in_row": self.failed_in_row,
+                    "next_train_attempt_at": self._next_train_attempt_at or None,
+                    "job": self.job.to_dict() if self.job else None,
+                    "awaiting_candidate": self.awaiting_candidate.to_dict() if self.awaiting_candidate else None,
+                    "monitor": self.monitor.to_dict() if self.monitor else None,
+                    "last_report": self.last_report.to_dict() if self.last_report else self.store.get("last_report"),
+                    "heldout_cases": len(self.split.heldout), "unseen_cases": len(self.split.unseen),
+                    "train_cases": len(self.split.train), "time": time.time()}

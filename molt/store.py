@@ -47,23 +47,26 @@ class Store:
             return cur.lastrowid
 
     def traces(self, limit: int = 50) -> list[dict]:
-        rows = self.conn.execute("SELECT * FROM traces ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-        return [{**dict(r), "detail": json.loads(r["detail"] or "{}")} for r in rows]
+        with self.lock:
+            rows = self.conn.execute("SELECT * FROM traces ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+            return [{**dict(r), "detail": json.loads(r["detail"] or "{}")} for r in rows]
 
     def trace_stats(self, since_id: int = 0) -> dict:
-        r = self.conn.execute(
-            "SELECT COUNT(*) n, SUM(route='escalated') esc, SUM(passed) ok, SUM(cost) cost,"
-            " SUM(COALESCE(teacher_cost,0)) tcost, SUM(cost IS NULL) unknown_cost FROM traces WHERE id > ?",
-            (since_id,)).fetchone()
-        n = r["n"] or 0
-        return {"tasks": n, "escalated": r["esc"] or 0, "answered_ok": r["ok"] or 0,
-                "escalation_rate": (r["esc"] or 0) / n if n else None,
-                "credits": (r["cost"] or 0) + (r["tcost"] or 0),
-                "credits_per_1k": ((r["cost"] or 0) + (r["tcost"] or 0)) / n * 1000 if n else None,
-                "cost_known": not (r["unknown_cost"] or 0)}
+        with self.lock:
+            r = self.conn.execute(
+                "SELECT COUNT(*) n, SUM(route='escalated') esc, SUM(passed) ok, SUM(cost) cost,"
+                " SUM(COALESCE(teacher_cost,0)) tcost, SUM(cost IS NULL) unknown_cost FROM traces WHERE id > ?",
+                (since_id,)).fetchone()
+            n = r["n"] or 0
+            return {"tasks": n, "escalated": r["esc"] or 0, "answered_ok": r["ok"] or 0,
+                    "escalation_rate": (r["esc"] or 0) / n if n else None,
+                    "credits": (r["cost"] or 0) + (r["tcost"] or 0),
+                    "credits_per_1k": ((r["cost"] or 0) + (r["tcost"] or 0)) / n * 1000 if n else None,
+                    "cost_known": not (r["unknown_cost"] or 0)}
 
     def last_trace_id(self) -> int:
-        return self.conn.execute("SELECT COALESCE(MAX(id),0) FROM traces").fetchone()[0]
+        with self.lock:
+            return self.conn.execute("SELECT COALESCE(MAX(id),0) FROM traces").fetchone()[0]
 
     # mistakes
     def add_mistake(self, **m) -> int:
@@ -77,10 +80,11 @@ class Store:
             return cur.lastrowid
 
     def mistakes(self, unused_only: bool = False, limit: int | None = None) -> list[dict]:
-        q = "SELECT * FROM mistakes" + (" WHERE run_id IS NULL" if unused_only else "") + " ORDER BY id"
-        if limit:
-            q += f" LIMIT {int(limit)}"
-        return [dict(r) for r in self.conn.execute(q).fetchall()]
+        with self.lock:
+            q = "SELECT * FROM mistakes" + (" WHERE run_id IS NULL" if unused_only else "") + " ORDER BY id"
+            if limit:
+                q += f" LIMIT {int(limit)}"
+            return [dict(r) for r in self.conn.execute(q).fetchall()]
 
     def mark_used(self, ids: list[int], run_id: str) -> None:
         with self.lock:
@@ -97,8 +101,9 @@ class Store:
             return {"ts": ts, "kind": kind, **detail}
 
     def events(self, limit: int = 100) -> list[dict]:
-        rows = self.conn.execute("SELECT * FROM events ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-        return [{"id": r["id"], "ts": r["ts"], "kind": r["kind"], **json.loads(r["detail"])} for r in rows]
+        with self.lock:
+            rows = self.conn.execute("SELECT * FROM events ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+            return [{"id": r["id"], "ts": r["ts"], "kind": r["kind"], **json.loads(r["detail"])} for r in rows]
 
     # key-value state
     def put(self, k: str, v) -> None:
@@ -107,8 +112,9 @@ class Store:
             self.conn.commit()
 
     def get(self, k: str, default=None):
-        r = self.conn.execute("SELECT v FROM kv WHERE k = ?", (k,)).fetchone()
-        return json.loads(r[0]) if r else default
+        with self.lock:
+            r = self.conn.execute("SELECT v FROM kv WHERE k = ?", (k,)).fetchone()
+            return json.loads(r[0]) if r else default
 
 
 def _unmark(self: Store, run_id: str) -> int:

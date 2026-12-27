@@ -4,7 +4,9 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":
 const pct = (x, d = 0) => (x == null ? "–" : (100 * x).toFixed(d) + "%");
 const num = (x, d = 4) => (x == null ? "unknown" : Number(x).toFixed(d));
 const when = (ts) => new Date(ts * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit"});
+const fmtFamily = (f) => String(f || "").replace(/_/g, " ");
 let MODE = null, TRAFFIC = [], busy = false;
+let REPLAY = { rec: null, steps: [], idx: 0, timer: null };
 
 async function api(path, opts) {
   const r = await fetch(path, Object.assign({headers: {"Content-Type": "application/json"}}, opts || {}));
@@ -37,8 +39,11 @@ function renderStatus(s) {
   $("#t-costnote").textContent = st.cost_known ? "credits, cheap model + fallbacks" : "trained model's price not set";
   $("#t-batch").textContent = `${s.mistakes_waiting} / ${s.batch_threshold}`;
   $("#t-batchbar").style.width = Math.min(100, (100 * s.mistakes_waiting) / s.batch_threshold) + "%";
-  const j = s.job || s.awaiting_candidate;
-  if (s.job) {
+  if (s.training_starting) {
+    $("#t-job").textContent = "starting…";
+    $("#t-jobnote").textContent = "uploading batch to AutoScientist in background";
+    setLoop("train");
+  } else if (s.job) {
     $("#t-job").textContent = s.job.status;
     $("#t-jobnote").textContent = `${s.job.rows} mistakes → ${s.job.effective_rows} rows after augmentation`;
     setLoop("train");
@@ -56,22 +61,62 @@ function renderStatus(s) {
 
 function ci(c) { return `${pct(c[0])}–${pct(c[1])}`; }
 
+function renderFamilyTable(families, incName, candName) {
+  if (!families || !families.length) return "";
+  const rows = families.map((f) => {
+    const pts = 100 * f.delta;
+    const cls = pts > 0.05 ? "pos" : (pts < -0.05 ? "neg" : "flat");
+    const sign = pts > 0.05 ? "+" : "";
+    const tag = f.unseen
+      ? '<span class="tag unseen">never-trained</span>'
+      : '<span class="tag heldout">held-out</span>';
+    return `<tr class="${f.unseen ? "unseen-row" : ""}">
+      <td>${esc(fmtFamily(f.family))} ${tag} <span class="meta">(${f.n})</span></td>
+      <td data-label="${esc(incName || "Before")}"><span>${pct(f.incumbent_rate, 1)} <span class="meta">${f.incumbent_pass}/${f.n}</span></span></td>
+      <td data-label="${esc(candName || "Candidate")}"><span>${pct(f.candidate_rate, 1)} <span class="meta">${f.candidate_pass}/${f.n}</span></span></td>
+      <td data-label="Delta"><span class="delta ${cls}">${sign}${pts.toFixed(1)} pts</span></td>
+      <td data-label="Flips (new/old)">+${f.b} / −${f.c}</td>
+    </tr>`;
+  }).join("");
+  return `<h3>Per-family breakdown</h3>
+    <p class="hint">Amber rows are never-trained families (kept out of every training batch to catch regressions).</p>
+    <table class="family-table">
+      <thead><tr><th>Family</th><th>${esc(incName || "Before")}</th><th>${esc(candName || "Candidate")}</th><th>Delta</th><th>Flips (+new/−old)</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>`;
+}
+
 function renderGate(r) {
   const h = r.heldout, u = r.unseen;
   const simNote = r.mode === "sim" ? `<p class="note">Simulated gate: stand-in models, not a result.</p>` : "";
   $("#gate").innerHTML = `
     <p class="decision ${r.decision}">${r.decision === "promote" ? "Switched to" : "Kept " + esc(r.incumbent) + " and rejected"} ${esc(r.candidate)}</p>
     ${simNote}
-    <div class="scroll"><table>
-      <thead><tr><th></th><th>${esc(r.incumbent)}</th><th>${esc(r.candidate)}</th><th>Paired test</th></tr></thead>
+    <table class="gate-table">
+      <thead><tr><th>Metric</th><th>${esc(r.incumbent)}</th><th>${esc(r.candidate)}</th><th>Paired test</th></tr></thead>
       <tbody>
-        <tr><td>Held-out cases (${h.n}, never trained on)</td><td>${pct(h.incumbent_rate,1)} <span class="meta">${ci(h.incumbent_ci)}</span></td>
-            <td>${pct(h.candidate_rate,1)} <span class="meta">${ci(h.candidate_ci)}</span></td>
-            <td>new right / old wrong ${h.b}, old right / new wrong ${h.c}, McNemar p = ${Number(h.p_value).toPrecision(3)}</td></tr>
-        <tr><td>Never-trained families (${u.n})</td><td>${pct(u.incumbent_rate,1)}</td><td>${pct(u.candidate_rate,1)}</td><td>change ${(100*u.gain).toFixed(1)} points</td></tr>
-        <tr><td>Cost per request incl. fallbacks</td><td>${num(r.incumbent_cost_per_task, 6)}</td><td>${num(r.candidate_cost_per_task, 6)}</td><td class="meta">credits</td></tr>
-      </tbody></table></div>
-    <ul>${r.reasons.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
+        <tr>
+          <td>Held-out cases (${h.n}, never trained on)</td>
+          <td data-label="${esc(r.incumbent)}"><span>${pct(h.incumbent_rate,1)} <span class="meta">${ci(h.incumbent_ci)}</span></span></td>
+          <td data-label="${esc(r.candidate)}"><span>${pct(h.candidate_rate,1)} <span class="meta">${ci(h.candidate_ci)}</span></span></td>
+          <td data-label="Paired test">+${h.b} / −${h.c}, McNemar p = ${Number(h.p_value).toPrecision(3)}</td>
+        </tr>
+        <tr class="unseen-row">
+          <td>Never-trained families (${u.n}) <span class="tag unseen">regression guard</span></td>
+          <td data-label="${esc(r.incumbent)}">${pct(u.incumbent_rate,1)}</td>
+          <td data-label="${esc(r.candidate)}">${pct(u.candidate_rate,1)}</td>
+          <td data-label="Paired test">change ${(100*u.gain).toFixed(1)} pts</td>
+        </tr>
+        <tr>
+          <td>Cost per request incl. fallbacks</td>
+          <td data-label="${esc(r.incumbent)}">${num(r.incumbent_cost_per_task, 6)}</td>
+          <td data-label="${esc(r.candidate)}">${num(r.candidate_cost_per_task, 6)}</td>
+          <td data-label="Unit" class="meta">credits</td>
+        </tr>
+      </tbody>
+    </table>
+    <ul class="gate-reasons">${r.reasons.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+    ${renderFamilyTable(r.per_family, r.incumbent, r.candidate)}`;
 }
 
 function card(title, a, role) {
@@ -112,25 +157,27 @@ async function ask(q) {
   }
 }
 
+function describeEvent(e) {
+  switch (e.kind) {
+    case "started": return `Started: ${e.student} first, ${e.teacher} as fallback. Exam: ${e.heldout} held-out cases and ${e.unseen} from never-trained families.`;
+    case "training_submitting": return `Uploading ${e.rows} kept mistakes (${e.effective_rows} rows after augmentation) to AutoScientist…`;
+    case "training_started": return `Training run ${e.run_id} started on ${e.rows} kept mistakes, ${e.effective_rows} rows after Adaption's augmentation (${(e.dropped_exact || 0) + (e.dropped_near || 0)} dropped as exam overlap).`;
+    case "training_status": return `Run ${e.run_id}: ${e.status}` + (e.best_win_rate != null ? `, AutoScientist best win rate ${pct(e.best_win_rate)}` : "");
+    case "training_ended": return `Run ${e.run_id} ended ${e.status}${e.error ? ": " + e.error : ""}. ${e.mistakes_returned} mistakes went back to the queue.`;
+    case "training_failed_to_start": return `Training could not start: ${e.error}` + (e.retry_after_s ? ` (backing off ${e.retry_after_s}s)` : "");
+    case "awaiting_endpoint": return `Run ${e.run_id} finished. Waiting for the trained checkpoint to be served so the gate can test it.`;
+    case "gated": return `Gate: ${e.candidate} ${pct(e.heldout_candidate,1)} vs ${e.incumbent} ${pct(e.heldout_incumbent,1)} on held-out cases (p = ${Number(e.p_value).toPrecision(2)}). ${e.decision === "promote" ? "Passed." : "Failed."}`;
+    case "promoted": return `Switched to ${e.model}. Watching its live failure rate.`;
+    case "rejected": return `Rejected ${e.model}; ${e.kept} stays.`;
+    case "rolled_back": return `Rolled back ${e.model} to ${e.back_to}: live failures ran above what the gate allowed.`;
+    case "baseline": return `Baseline measured.`;
+    case "restored": return `Restored ${e.incumbent} after a restart.`;
+    default: return e.kind;
+  }
+}
+
 function renderTimeline(evts) {
-  const say = (e) => {
-    switch (e.kind) {
-      case "started": return `Started: ${e.student} first, ${e.teacher} as fallback. Exam: ${e.heldout} held-out cases and ${e.unseen} from never-trained families.`;
-      case "training_started": return `Training run ${e.run_id} started on ${e.rows} kept mistakes, ${e.effective_rows} rows after Adaption's augmentation (${e.dropped_exact + e.dropped_near} dropped as exam overlap).`;
-      case "training_status": return `Run ${e.run_id}: ${e.status}` + (e.best_win_rate != null ? `, AutoScientist best win rate ${pct(e.best_win_rate)}` : "");
-      case "training_ended": return `Run ${e.run_id} ended ${e.status}${e.error ? ": " + e.error : ""}. ${e.mistakes_returned} mistakes went back to the queue.`;
-      case "training_failed_to_start": return `Training could not start: ${e.error}`;
-      case "awaiting_endpoint": return `Run ${e.run_id} finished. Waiting for the trained checkpoint to be served so the gate can test it.`;
-      case "gated": return `Gate: ${e.candidate} ${pct(e.heldout_candidate,1)} vs ${e.incumbent} ${pct(e.heldout_incumbent,1)} on held-out cases (p = ${Number(e.p_value).toPrecision(2)}). ${e.decision === "promote" ? "Passed." : "Failed."}`;
-      case "promoted": return `Switched to ${e.model}. Watching its live failure rate.`;
-      case "rejected": return `Rejected ${e.model}; ${e.kept} stays.`;
-      case "rolled_back": return `Rolled back ${e.model} to ${e.back_to}: live failures ran above what the gate allowed.`;
-      case "baseline": return `Baseline measured.`;
-      case "restored": return `Restored ${e.incumbent} after a restart.`;
-      default: return e.kind;
-    }
-  };
-  $("#timeline").innerHTML = evts.map((e) => `<li class="${esc(e.kind)}"><time>${when(e.ts)}</time>${esc(say(e))}</li>`).join("");
+  $("#timeline").innerHTML = evts.map((e) => `<li class="${esc(e.kind)}"><time>${when(e.ts)}</time>${esc(describeEvent(e))}</li>`).join("");
 }
 
 function renderTraces(ts) {
@@ -150,6 +197,96 @@ async function loadQuestions() {
   if (!q.free_text) $("#askhint").textContent += " In simulated mode, pick a question from the list; free text needs live mode.";
 }
 
+function stopReplayTimer() {
+  if (REPLAY.timer) {
+    clearInterval(REPLAY.timer);
+    REPLAY.timer = null;
+  }
+}
+
+function renderReplayStep() {
+  const r = REPLAY.rec;
+  const steps = REPLAY.steps;
+  if (!r || !steps.length) return;
+  const idx = Math.max(0, Math.min(REPLAY.idx, steps.length - 1));
+  REPLAY.idx = idx;
+  const e = steps[idx];
+  const traces = r.traces || [];
+  const upTo = traces.filter((t) => t.ts <= e.ts);
+  const escCount = upTo.filter((t) => t.route === "escalated").length;
+  const escRate = upTo.length ? pct(escCount / upTo.length, 1) : "–";
+  const latestTrace = upTo.length ? upTo[upTo.length - 1] : null;
+  const latestSql = latestTrace && latestTrace.detail && latestTrace.detail.student ? latestTrace.detail.student.sql : null;
+
+  const mode = (r.provenance && r.provenance.mode) || "sim";
+  const runs = (r.provenance && r.provenance.adaption_runs) || [];
+  const runMeta = runs.length ? " · runs " + runs.map((x) => esc(x.run_id)).join(", ") : "";
+  const gateFam = e.kind === "gated" && e.per_family ? renderFamilyTable(e.per_family, e.incumbent, e.candidate) : "";
+
+  $("#recview").innerHTML = `<div class="replay">
+    <div class="banner ${esc(mode)}">${esc(r.label)}${r.intact ? "" : " · WARNING: checksum does not match"}</div>
+    <p class="meta">${esc(r.provenance.recorded_at || "")}${runMeta}${r.provenance.note ? " · " + esc(r.provenance.note) : ""}</p>
+    <div class="replay-controls">
+      <button type="button" id="rp-prev" ${idx === 0 ? "disabled" : ""}>◀ Prev</button>
+      <button type="button" id="rp-play" class="primary">${REPLAY.timer ? "⏸ Pause" : "▶ Play"}</button>
+      <button type="button" id="rp-next" ${idx >= steps.length - 1 ? "disabled" : ""}>Next ▶</button>
+      <input type="range" id="rp-scrub" class="scrubber" min="0" max="${Math.max(0, steps.length - 1)}" value="${idx}" aria-label="Replay step">
+      <span class="step-label">Step ${idx + 1} / ${steps.length}</span>
+    </div>
+    <div class="replay-stage">
+      <div class="replay-stage-head">
+        <span class="tag ${esc(mode)}">${esc(e.kind.replace(/_/g, " "))}</span>
+        <span class="meta">${when(e.ts)}</span>
+      </div>
+      <p style="margin:4px 0 6px">${esc(describeEvent(e))}</p>
+      <div class="replay-stats">
+        <span>Shown traces up to step: <b>${upTo.length}</b> / ${traces.length}</span>
+        <span>Escalation rate (window): <b>${escRate}</b></span>
+      </div>
+      ${latestTrace ? `<div class="replay-trace">
+        <div class="meta">Latest trace at this point (#${latestTrace.id} · ${latestTrace.route === "escalated" ? "big model" : "first model"}):</div>
+        <div>${esc(latestTrace.question)} <span class="v ${latestTrace.passed ? "ok" : "bad"}">${latestTrace.passed ? "passed" : esc(REASON[latestTrace.reason] || latestTrace.reason)}</span></div>
+        ${latestSql ? `<pre>${esc(latestSql)}</pre>` : ""}
+      </div>` : ""}
+      ${gateFam}
+    </div>
+    <ol class="replay-steps">${steps.map((s, i) => `<li><button type="button" data-step-idx="${i}" class="${i === idx ? "on" : ""}"><span class="meta">#${i + 1}</span> <b>${esc(s.kind.replace(/_/g, " "))}</b> <span class="meta">${esc(describeEvent(s).slice(0, 90))}</span></button></li>`).join("")}</ol>
+  </div>`;
+
+  const prev = $("#rp-prev"), next = $("#rp-next"), play = $("#rp-play"), scrub = $("#rp-scrub");
+  if (prev) prev.onclick = () => { stopReplayTimer(); REPLAY.idx = Math.max(0, REPLAY.idx - 1); renderReplayStep(); };
+  if (next) next.onclick = () => { stopReplayTimer(); REPLAY.idx = Math.min(steps.length - 1, REPLAY.idx + 1); renderReplayStep(); };
+  if (scrub) scrub.oninput = (ev) => { stopReplayTimer(); REPLAY.idx = Number(ev.target.value); renderReplayStep(); };
+  if (play) play.onclick = () => {
+    if (REPLAY.timer) {
+      stopReplayTimer();
+      renderReplayStep();
+    } else {
+      if (REPLAY.idx >= steps.length - 1) REPLAY.idx = 0;
+      REPLAY.timer = setInterval(() => {
+        if (REPLAY.idx >= REPLAY.steps.length - 1) {
+          stopReplayTimer();
+          renderReplayStep();
+          return;
+        }
+        REPLAY.idx += 1;
+        renderReplayStep();
+      }, 1200);
+      renderReplayStep();
+    }
+  };
+  document.querySelectorAll(".replay-steps button").forEach((btn) => {
+    btn.onclick = () => { stopReplayTimer(); REPLAY.idx = Number(btn.dataset.stepIdx); renderReplayStep(); };
+  });
+}
+
+function openRecording(r) {
+  stopReplayTimer();
+  const steps = (r.events || []).length ? r.events : [{ ts: Date.now() / 1000, kind: "started", student: r.provenance?.student, teacher: r.provenance?.teacher, heldout: 0, unseen: 0 }];
+  REPLAY = { rec: r, steps, idx: 0, timer: null };
+  renderReplayStep();
+}
+
 async function loadRecordings() {
   const rs = await api("/api/recordings");
   $("#recs").innerHTML = rs.length ? rs.map((r) => `<li><button data-n="${esc(r.name)}">${esc(r.name)}</button>
@@ -158,12 +295,7 @@ async function loadRecordings() {
     : `<li class="meta">No recordings yet.</li>`;
   $("#recs").querySelectorAll("button").forEach((b) => b.onclick = async () => {
     const r = await api("/api/recordings/" + b.dataset.n);
-    const gates = r.events.filter((e) => e.kind === "gated");
-    $("#recview").innerHTML = `<p><b>${esc(r.label)}</b>${r.intact ? "" : " · checksum does not match"}</p>
-      <p class="meta">${esc(r.provenance.note || "")}</p>
-      <ol class="timeline">${r.events.filter((e) => ["training_started","gated","promoted","rejected","rolled_back","awaiting_endpoint","baseline"].includes(e.kind))
-        .map((e) => `<li class="${esc(e.kind)}"><time>${when(e.ts)}</time>${esc(e.kind.replace("_", " "))}${e.decision ? ": " + esc(e.decision) : ""}${e.heldout_candidate != null ? ` (${pct(e.heldout_incumbent,1)} → ${pct(e.heldout_candidate,1)} held-out, p = ${Number(e.p_value).toPrecision(2)})` : ""}${e.run_id ? " · " + esc(e.run_id) : ""}</li>`).join("")}</ol>
-      <p class="meta">${r.traces.length} requests shown, ${gates.length} gate decisions.</p>`;
+    openRecording(r);
   });
 }
 

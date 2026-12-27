@@ -12,6 +12,7 @@ import random
 import threading
 import time
 from collections import defaultdict, deque
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
@@ -27,8 +28,7 @@ RUNS = Path(os.environ.get("MOLT_RUNS", HERE.parent / "runs"))
 PER_IP_PER_MIN = int(os.environ.get("MOLT_PER_IP_PER_MIN", "6"))
 PER_HOUR = int(os.environ.get("MOLT_TYPED_PER_HOUR", "60"))
 TICK_S = float(os.environ.get("MOLT_TICK_S", "30"))
-
-from contextlib import asynccontextmanager
+TRUST_PROXY = os.environ.get("MOLT_TRUST_PROXY", "1") != "0"
 
 
 @asynccontextmanager
@@ -43,6 +43,7 @@ app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 
 _state = {"molt": None}
 _lock = threading.RLock()
+_limit_lock = threading.Lock()
 _hits: dict[str, deque] = defaultdict(deque)
 _hour: deque = deque()
 
@@ -50,7 +51,10 @@ _hour: deque = deque()
 def molt():
     with _lock:
         if _state["molt"] is None:
-            _state["molt"] = factory.build(db_path=os.environ.get("MOLT_DB", ":memory:"))
+            m = factory.build(db_path=os.environ.get("MOLT_DB", ":memory:"))
+            if m.mode == "live":
+                m.config.async_train = True
+            _state["molt"] = m
         return _state["molt"]
 
 
@@ -66,19 +70,33 @@ def _ticker():
         time.sleep(2 if (m is not None and m.mode == "sim") else TICK_S)
 
 
+def _client_ip(request: Request) -> str:
+    if TRUST_PROXY:
+        xff = request.headers.get("x-forwarded-for", "")
+        if xff:
+            first = xff.split(",")[0].strip()
+            if first:
+                return first
+        xri = request.headers.get("x-real-ip", "").strip()
+        if xri:
+            return xri
+    return request.client.host if request.client else "?"
+
+
 def _limit(ip: str):
-    now = time.time()
-    q = _hits[ip]
-    while q and now - q[0] > 60:
-        q.popleft()
-    while _hour and now - _hour[0] > 3600:
-        _hour.popleft()
-    if len(q) >= PER_IP_PER_MIN:
-        raise HTTPException(429, "Slow down: a few questions a minute per visitor.")
-    if len(_hour) >= PER_HOUR:
-        raise HTTPException(429, "This demo's hourly question budget is used up. Try again later.")
-    q.append(now)
-    _hour.append(now)
+    with _limit_lock:
+        now = time.time()
+        q = _hits[ip]
+        while q and now - q[0] > 60:
+            q.popleft()
+        while _hour and now - _hour[0] > 3600:
+            _hour.popleft()
+        if len(q) >= PER_IP_PER_MIN:
+            raise HTTPException(429, "Slow down: a few questions a minute per visitor.")
+        if len(_hour) >= PER_HOUR:
+            raise HTTPException(429, "This demo's hourly question budget is used up. Try again later.")
+        q.append(now)
+        _hour.append(now)
 
 
 class Ask(BaseModel):
@@ -139,7 +157,7 @@ def questions(n: int = 8, seed: int | None = None):
 @app.post("/api/ask")
 def ask(body: Ask, request: Request):
     m = molt()
-    _limit(request.client.host if request.client else "?")
+    _limit(_client_ip(request))
     try:
         return m.handle(body.question)
     except SimUnsupported as e:

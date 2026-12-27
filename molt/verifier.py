@@ -20,7 +20,8 @@ TIMEOUT_S = 2.0
 _FENCE = re.compile(r"```(?:sql|sqlite)?\s*(.*?)```", re.S | re.I)
 _START = re.compile(r"\b(SELECT|WITH)\b", re.I)
 _FORBIDDEN = re.compile(
-    r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|ATTACH|DETACH|PRAGMA|VACUUM|REINDEX|TRIGGER)\b", re.I)
+    r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|ATTACH|DETACH|PRAGMA|VACUUM|REINDEX|TRIGGER)\b"
+    r"|\bREPLACE\b(?!\s*\()", re.I)
 
 # Verdict sources, from strongest to weakest.
 GOLD = "gold"                  # compared with a hand-written gold query

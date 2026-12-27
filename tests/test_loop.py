@@ -172,3 +172,142 @@ def test_typed_mistakes_are_held_back_from_training(tmp_path):
     assert r["mistake_id"] is not None and not r["trainable"]
     assert not fake.autoscientist.created
     assert m.status()["mistakes_waiting"] == 0
+
+
+def test_live_promotion_monitor_survives_a_restart(tmp_path, monkeypatch):
+    from molt.models import OpenAICompatModel
+    db = str(tmp_path / "live.db")
+    m, fake, idx = _live(tmp_path)
+    m.store = __import__("molt.store", fromlist=["Store"]).Store(db)
+    # reuse the in-memory loop but persist through a file by rebuilding state after promotion
+    run_traffic = None
+    from molt import traffic
+    for c in traffic.stream(m.split, 400):
+        if m.handle(c.question)["training_started"]:
+            break
+    for _ in range(4):
+        m.tick()
+    assert m.awaiting_candidate is not None
+    skill = {f: min(0.95, p + 0.35) for f, p in SIM_BASE_SKILL.items()}
+    http = FakeHTTP(SimModel("molt", skill, idx))
+    cand = OpenAICompatModel("https://gpu.example/v1", "molt", http=http, price=(0.05, 0.2))
+    out = m.attach_candidate(cand)
+    assert out["decision"] == "promote" and m.monitor is not None
+    m.handle(m.split.train[0].question)
+    saved_n = m.monitor.n
+    gen = m.generation
+    # simulate process restart: new store on same file, live factory restores endpoint then monitor
+    monkeypatch.setenv("MOLT_MODE", "live")
+    m2 = factory.build(db_path=db)
+    assert m2.incumbent.name == "molt"
+    assert m2.generation == gen
+    assert m2.monitor is not None and m2.monitor.n == saved_n
+    assert m2.previous is not None
+
+
+def test_failed_training_start_backs_off_instead_of_retrying_every_request(tmp_path):
+    m, fake, _ = _live(tmp_path)
+    m.config.batch_threshold = 2
+    m.config.start_backoff_s = 300.0
+    calls = {"n": 0}
+    orig_submit = m.trainer.submit
+
+    def flaky_submit(batch):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("upload failed: 503")
+        return orig_submit(batch)
+
+    m.trainer.submit = flaky_submit
+    cheap = fake.responses.sims["gemma-4-26b-a4b-it"]
+    failing = [c for c in m.split.train if not cheap.correct_on(c)]
+    for c in failing[:2]:
+        m.handle(c.question)
+    assert calls["n"] == 1
+    assert m.job is None
+    assert m.failed_in_row == 1
+    assert m.status()["mistakes_waiting"] == 2
+    ev = [e for e in m.store.events() if e["kind"] == "training_failed_to_start"]
+    assert ev and ev[0]["failed_in_row"] == 1 and ev[0]["retry_after_s"] == 300.0
+
+    # Subsequent requests must NOT re-upload on every request, even with more mistakes
+    for c in failing[2:6]:
+        r = m.handle(c.question)
+        assert not r["training_started"]
+    assert calls["n"] == 1
+
+    # Once cooldown expires and enough mistakes exist (>= 2 * (1 + 1) = 4), submit succeeds
+    m._next_train_attempt_at = 0.0
+    assert m.maybe_train() is True
+    assert calls["n"] == 2 and m.job is not None
+
+
+def test_async_train_does_not_block_handle_or_status(tmp_path):
+    import threading
+    import time
+
+    m, fake, _ = _live(tmp_path)
+    m.config.batch_threshold = 2
+    m.config.async_train = True
+    started_evt = threading.Event()
+    release_evt = threading.Event()
+    orig_submit = m.trainer.submit
+
+    def slow_submit(batch):
+        started_evt.set()
+        assert release_evt.wait(timeout=5.0)
+        return orig_submit(batch)
+
+    m.trainer.submit = slow_submit
+    cheap = fake.responses.sims["gemma-4-26b-a4b-it"]
+    failing = [c for c in m.split.train if not cheap.correct_on(c)]
+    t0 = time.monotonic()
+    r1 = m.handle(failing[0].question)
+    r2 = m.handle(failing[1].question)
+    elapsed = time.monotonic() - t0
+    assert not r1["training_started"] and r2["training_started"]
+    assert elapsed < 1.0
+    assert started_evt.wait(timeout=2.0)
+
+    # While submit is blocked in the worker, handle() and status() still respond immediately
+    t1 = time.monotonic()
+    st = m.status()
+    r3 = m.handle(failing[2].question)
+    assert time.monotonic() - t1 < 1.0
+    assert st["training_starting"] is True
+    assert r3["training_started"] is False
+
+    release_evt.set()
+    m._start_thread.join(timeout=5.0)
+    assert m.status()["training_starting"] is False
+    assert m.job is not None
+    assert "training_started" in kinds(m)
+
+
+def test_async_train_failure_clears_starting_and_applies_backoff(tmp_path):
+    import threading
+
+    m, fake, _ = _live(tmp_path)
+    m.config.batch_threshold = 2
+    m.config.async_train = True
+    m.config.start_backoff_s = 120.0
+    calls = {"n": 0}
+
+    def boom_submit(batch):
+        calls["n"] += 1
+        raise RuntimeError("autoscientist.create 500")
+
+    m.trainer.submit = boom_submit
+    cheap = fake.responses.sims["gemma-4-26b-a4b-it"]
+    failing = [c for c in m.split.train if not cheap.correct_on(c)]
+    m.handle(failing[0].question)
+    r2 = m.handle(failing[1].question)
+    assert r2["training_started"] is True
+    m._start_thread.join(timeout=5.0)
+    assert m.status()["training_starting"] is False
+    assert m.job is None and m.failed_in_row == 1
+    assert m.status()["mistakes_waiting"] == 2
+    assert "training_failed_to_start" in kinds(m)
+    # Next request does not retry
+    assert m.handle(failing[2].question)["training_started"] is False
+    assert calls["n"] == 1

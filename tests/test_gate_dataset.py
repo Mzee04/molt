@@ -66,3 +66,25 @@ def test_csv_has_the_mapped_columns(tmp_path):
     p = dataset.write_csv(b, tmp_path / "x.csv")
     rows = list(csv.DictReader(open(p)))
     assert list(rows[0]) == ["instruction", "response"] and rows[0]["response"].startswith("```sql")
+
+
+def test_run_gate_includes_per_family_breakdown():
+    from molt import factory, verifier
+    from molt.models import SIM_BASE_SKILL, SimModel
+
+    m = factory.build("sim", db_path=":memory:")
+    idx = {c.question: c for c in m.cases}
+    inc = SimModel("sim/base", SIM_BASE_SKILL, idx, price=(0.07, 0.25))
+    better_skill = {f: min(0.95, p + 0.25) for f, p in SIM_BASE_SKILL.items()}
+    cand = SimModel("sim/better", better_skill, idx, price=(0.07, 0.25))
+    rep = gate.run_gate(m.conn, inc, cand, m.split.heldout, m.split.unseen, m.gold, teacher_cost=0.001)
+    d = rep.to_dict()
+    pf = d["per_family"]
+    assert pf
+    held_rows = [r for r in pf if not r["unseen"]]
+    unseen_rows = [r for r in pf if r["unseen"]]
+    assert sum(r["n"] for r in held_rows) == rep.heldout.n
+    assert sum(r["n"] for r in unseen_rows) == rep.unseen.n
+    assert {r["family"] for r in unseen_rows} == set(workload.UNSEEN_FAMILIES)
+    for r in pf:
+        assert r["delta"] == pytest.approx(r["candidate_rate"] - r["incumbent_rate"])
