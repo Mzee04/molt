@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Molt: an agent that trains its own cheaper model</title>
+<meta name="description" content="Molt keeps an agent's mistakes, trains a cheaper model on them with Adaption's AutoScientist, and switches over only when the new model wins on cases it never saw.">
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <div class="brand"><img src="/static/icon.svg" alt="" width="34" height="34"><h1>Molt</h1></div>
+  <p class="lede">An agent that trains its own cheaper model from its own mistakes, and switches over only when the new model wins on cases it never saw.</p>
+  <div id="banner" class="banner">Loading…</div>
+</header>
+
+<main>
+<section class="loop" aria-label="The loop">
+  <ol id="loop">
+    <li data-step="serve"><b>Serve</b><span>cheap model answers first</span></li>
+    <li data-step="check"><b>Check</b><span>run the SQL, compare rows</span></li>
+    <li data-step="keep"><b>Keep</b><span>failures + big-model fixes</span></li>
+    <li data-step="train"><b>Train</b><span>Adaption AutoScientist</span></li>
+    <li data-step="gate"><b>Gate</b><span>held-out, paired test</span></li>
+    <li data-step="switch"><b>Switch</b><span>or roll back if it slips</span></li>
+  </ol>
+</section>
+
+<section class="tiles" aria-label="Now">
+  <div class="tile"><h3>Answering now</h3><p id="t-model">…</p><small id="t-gen"></small></div>
+  <div class="tile"><h3>Sent to the big model</h3><p id="t-esc">…</p><small>last 100 requests</small></div>
+  <div class="tile"><h3>Cost per 1,000 requests</h3><p id="t-cost">…</p><small id="t-costnote">credits, cheap model + fallbacks</small></div>
+  <div class="tile"><h3>Next training batch</h3><p id="t-batch">…</p><div class="bar"><i id="t-batchbar"></i></div></div>
+  <div class="tile"><h3>Training run</h3><p id="t-job">none</p><small id="t-jobnote"></small></div>
+</section>
+
+<section class="card" id="break">
+  <h2>Try to break it</h2>
+  <p class="hint" id="askhint">Ask the shop database a question. The cheap model answers, Molt checks the SQL by running it, and a failure goes to the big model and into the next training batch.</p>
+  <form id="askform">
+    <input id="q" list="qlist" autocomplete="off" placeholder="Which store had the highest revenue in May 2026?" aria-label="Question">
+    <datalist id="qlist"></datalist>
+    <button type="submit" class="primary">Ask</button>
+    <button type="button" id="rand">Random question</button>
+  </form>
+  <div id="examq" class="chips"></div>
+  <div id="answer" class="duo" hidden>
+    <article id="a-student"></article>
+    <article id="a-teacher"></article>
+  </div>
+  <p id="answernote" class="note"></p>
+</section>
+
+<section class="card" id="simbox" hidden>
+  <h2>Run the loop</h2>
+  <p class="hint">Simulated mode: seeded stand-in models, no API calls. Use it to watch the loop turn. Its numbers are not results.</p>
+  <div class="row">
+    <button id="run100" class="primary">Send 100 requests</button>
+    <button id="run300">Send 300</button>
+    <button id="reset">Start over</button>
+  </div>
+</section>
+
+<section class="card" id="gatebox">
+  <h2>Last gate</h2>
+  <div id="gate"><p class="hint">No trained model has faced the gate yet.</p></div>
+</section>
+
+<section class="card">
+  <h2>Timeline</h2>
+  <ol id="timeline" class="timeline"></ol>
+</section>
+
+<section class="card">
+  <h2>Recorded runs</h2>
+  <p class="hint">Each recording carries its provenance. Live recordings list their AutoScientist run and dataset ids; simulated ones say so.</p>
+  <ul id="recs" class="recs"></ul>
+  <div id="recview"></div>
+</section>
+
+<section class="card">
+  <h2>Recent requests</h2>
+  <div class="scroll"><table id="traces"><thead><tr><th>#</th><th>Question</th><th>Route</th><th>Verdict</th><th>Checked against</th></tr></thead><tbody></tbody></table></div>
+</section>
+</main>
+
+<footer>
+  <p>Molt is open source. Live mode uses Adaption hosted models and AutoScientist; the trained checkpoint is served from an OpenAI-compatible endpoint. Every verdict on a built-in question is checked against a hand-written gold query; a typed question can only be checked against the big model's answer, and is labelled that way.</p>
+</footer>
+<script src="/static/app.js"></script>
+</body>
+</html>

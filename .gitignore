@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+*.db
+*.db-journal
+.env*
+runs/*.csv
+runs/*.tgz
+runs/checkpoint*/
+.venv/
+.DS_Store
+build/
+*.egg-info/

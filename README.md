@@ -1,0 +1,122 @@
+# Molt
+
+**An agent that trains its own cheaper model from its own mistakes, and switches over only when the new model wins on cases it never saw.**
+
+Teams pay big-model prices for the same kinds of request forever. Molt puts a cheap model in front, checks every answer, and keeps each failure together with the big model's checked fix. When enough failures pile up, Molt sends them to [Adaption](https://adaptionlabs.ai)'s AutoScientist, which grows them into a full training set and trains a model on them. The trained model takes over only if it beats the current one on held-out cases in a paired statistical test, and Molt rolls it back if its live failure rate climbs past what the gate promised.
+
+```
+serve ──► check ──► keep mistakes ──► train (AutoScientist) ──► gate ──► switch ──► watch
+  ▲                                                                                  │
+  └──────────────────────────── roll back if live failures climb ◄───────────────────┘
+```
+
+Built for the Zyrelyx Global AI Hackathon (December 2026). All code was written during the event window.
+
+## What is live and what is not
+
+| Part | Live mode | Simulated mode |
+|---|---|---|
+| Cheap model, big model | Adaption hosted models (`gemma-4-26b-a4b-it`, `qwen3.5-397b`) through the Responses API | Seeded stand-ins |
+| Training | Adaption AutoScientist: dataset upload, augmentation, training run, checkpoint download | A stand-in that finishes in a few seconds |
+| Trained model | Your OpenAI-compatible endpoint serving the downloaded checkpoint (Adaption's docs show the checkpoint as a download, not a hosted model) | Seeded stand-in |
+| Verifier, gate, rollback, store, web app | Same code in both modes | Same code in both modes |
+
+The web app shows a banner in simulated mode, every simulated gate report says so, and recordings carry their mode and a checksum. Simulated numbers are never presented as results. Real results come only from a live run, recorded with its AutoScientist run and dataset ids (see [RUNBOOK.md](RUNBOOK.md)).
+
+## The demo agent
+
+Molt wraps any agent whose answers can be checked. The demo agent answers questions about a seeded retail database (five shops in Lagos, Abuja, Ibadan, Port Harcourt and Kano; 40 products, 300 customers, about 4,800 sales in 2026) by writing SQLite queries.
+
+- **346 questions** from 12 families, each with a hand-written gold query. A verdict is computed by running the model's query read-only and comparing rows with the gold query's rows, so it is a fact about the database, not a model's opinion.
+- **Traffic** is the 224 training-side questions in a shuffled stream.
+- **The exam** is 77 held-out questions from the same families plus 45 from two families that never appear in training. Exam questions are never kept as mistakes, and every training batch is checked against them by id and by near-identical wording before it leaves Molt.
+- **Typed questions** in "Try to break it" have no gold query, so they are checked against the big model's answer and labelled "checked against: big model's answer". Their mistakes are kept for review but not trained on unless `MOLT_TRAIN_ON_TYPED=1`, because anyone can type into a public demo and the big model can be wrong.
+
+## Architecture
+
+```
+molt/
+  shopdb.py     seeded database and schema text
+  workload.py   question families, gold queries, the fixed train / held-out / never-trained split
+  verifier.py   read-only SQL execution (statement filter + SQLite authorizer + time limit), row comparison
+  models.py     Adaption Responses client, OpenAI-compatible client, seeded simulator, price table
+  agent.py      prompt, one attempt, provider errors turned into failed attempts
+  loop.py       the cascade, mistake keeping, training trigger, tick, gate hand-off, promotion, rollback
+  dataset.py    mistakes to training rows, exam-leak checks, Adaption's augmentation arithmetic
+  trainer.py    AdaptionTrainer (upload_file, get_status, autoscientist.create/get/cancel/download), SimTrainer
+  gate.py       paired evaluation, McNemar exact test, Wilson intervals, cascade cost, decision rules
+  stats.py      McNemar, Wilson, Wald's SPRT
+  store.py      SQLite: traces, mistakes, events, saved state
+  recording.py  export and load runs with provenance and a checksum
+  server.py     FastAPI app, rate limits, background ticker
+  static/       the page (no build step)
+  __main__.py   command line
+```
+
+**Request path.** `Molt.handle(question)` sends the question to the current model. The answer's SQL is checked (`agent.check` → `verifier.check`). If it fails, the big model answers; if the big model's answer passes the same check, the question, the failed SQL and the fix are stored as a mistake. Every request is stored as a trace with tokens, cost and the verdict's source.
+
+**Training.** Once 40 unused mistakes are waiting (`MOLT_BATCH`), `dataset.build` turns them into prompt and completion rows, drops anything that touches the exam, and computes augmentation the way Adaption's quickstart does (grow domain rows to 1,000, add 40% general rows against forgetting). `AdaptionTrainer.submit` uploads a CSV, waits for ingestion, and starts an AutoScientist instruction run with an idempotency key derived from the batch, so a retry cannot start a second paid run. Runs can take hours, so the loop records the run id and checks on it from `tick()`.
+
+**Gate.** When the run succeeds, the trained model is served on an endpoint and attached. It is asked in one user turn (instructions plus question), the same shape as its training rows. Both models answer every exam question. On the held-out set the candidate must gain at least 3 points and win McNemar's exact test at p < 0.05 on the questions where the two disagree. On the never-trained families it may not drop by more than 5 points. The report also gives Wilson 95% intervals and the cost per request including big-model fallbacks.
+
+**Rollback.** After a promotion, Wald's sequential probability ratio test watches the new model's live failures. H0 is the worst failure rate the gate's 95% interval allows, H1 is 10 points worse. Crossing the upper bound rolls back to the previous model. In tests, a model held at its promised failure rate is falsely rolled back in under 8% of 150-request streams, and a model failing at 40% against a promised 10% is rolled back within 120 requests.
+
+**State.** Traces, mistakes, events, the running job and the current model's endpoint live in SQLite, so a restart picks up where it left off. API keys are read from the environment and never stored.
+
+## Error handling and edge cases
+
+- Model SQL is limited to one read-only `SELECT` or `WITH`: a statement filter, then SQLite's authorizer, then a progress handler that stops a query after 2 seconds. Writes, `PRAGMA`, `ATTACH` and runaway recursive queries are refused and counted as failures.
+- A provider error (timeout, auth, quota) becomes a failed attempt with reason `model_error`, not a crash. A cheap-model error escalates; if the big model also fails, nothing is kept.
+- Failed or cancelled training runs return their mistakes to the queue, and the next run waits for twice the batch, so a broken setup does not keep spending credits.
+- Only mistakes checked against a gold answer go into training by default, so typed questions cannot poison a batch.
+- Duplicate questions in a batch are used once. A batch that would be empty after the exam checks is not sent.
+- The web app limits typed questions per visitor (6 a minute) and in total (60 an hour), because live mode spends the deployer's credits.
+- A recording whose checksum no longer matches is shown as changed.
+
+## Run it
+
+```bash
+pip install -r requirements.txt
+python -m molt serve            # http://localhost:8000, simulated mode (no keys)
+python -m pytest -q             # 58 tests
+```
+
+In simulated mode, press **Send 100 requests** a few times to watch a batch fill, a run start, the gate decide and the escalation rate drop.
+
+Live mode needs an Adaption API key and an endpoint for the trained model. [RUNBOOK.md](RUNBOOK.md) has every step.
+
+```bash
+pip install "adaption>=0.17"
+export ADAPTION_API_KEY=...     # never commit it
+python -m molt baseline
+python -m molt collect --n 300
+python -m molt status
+```
+
+Deploy: the `Dockerfile` runs on Render (`render.yaml`), Hugging Face Spaces or Fly. Without a key it serves simulated mode and any recordings in `runs/`.
+
+## Tests
+
+58 pytest tests: database determinism, every gold query, the split, SQL extraction and refusal of writes, the authorizer, timeouts, row comparison, McNemar and Wilson against known values, SPRT rollback and false-alarm rate, gate decision rules, exam-leak checks, augmentation arithmetic against Adaption's quickstart, the Adaption trainer against a fake shaped like the SDK calls in Adaption's docs, the OpenAI-compatible client, the full loop in simulated mode, the live path from cascade to AutoScientist to endpoint to gate with fakes, failed-run backoff, provider errors, restarts, the web API with rate limits, recordings and tampering, and the page script rendering real API responses in Node.
+
+## Honest limits
+
+- The trained model has to be served somewhere. Adaption's docs show the AutoScientist checkpoint (LoRA files) as a download and list no hosted endpoint for trained models, so live gating needs vLLM, Together or another OpenAI-compatible host.
+- An AutoScientist run's length and credit cost are not published. Molt never blocks on a run, but a judge cannot watch a real run finish in a minute; the app replays recorded real runs instead.
+- AutoScientist's own `best_win_rate` is measured by Adaption against its base model. Molt does not rely on it; its gate measures pass rates on its own exam.
+- Gold queries exist for the built-in questions only. Typed questions are checked against the big model, which can be wrong.
+- The SQL agent is a demo. Molt needs only a prompt, a way to read the answer and a check, so the same loop fits any agent with a verifiable output (tool calls against a schema, extraction against a form, code against tests).
+
+## Credits and third-party components
+
+- [Adaption](https://adaptionlabs.ai) Python SDK, hosted models and AutoScientist (live mode). Calls follow [docs.adaptionlabs.ai](https://docs.adaptionlabs.ai).
+- FastAPI, Uvicorn, httpx, Pydantic, pytest. Statistics are written from scratch.
+- Sources are listed in [docs/SOURCES.md](docs/SOURCES.md).
+
+## AI-tool disclosure
+
+Built with AI tools. Claude (Anthropic) wrote the code, tests and docs from my brief and checked each Adaption call against Adaption's docs. I chose the idea, directed the work and can explain every part of it. The app's own model calls go to Adaption.
+
+## License
+
+MIT
