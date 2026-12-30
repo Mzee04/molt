@@ -80,7 +80,7 @@ python -m molt attach --base-url http://<host>:8000/v1 --model molt --price-in <
 
 Both models answer the whole exam. You get the held-out pass rates with 95% intervals, McNemar's p-value, the never-trained families check, cost per request, and promote or reject.
 
-## 9. Show the effect (if promoted)
+## 9. Show the effect (only if promoted; the 29 Dec 2026 live run was rejected, so this step did not apply)
 
 ```bash
 python -m molt collect --n 200

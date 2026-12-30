@@ -1,6 +1,6 @@
 # Molt: for judges
 
-**Two minutes:** open the app. The banner says which mode it is in. In simulated mode, press **Send 100 requests** three times and watch the tiles: the training batch fills, a run starts, the gate decides, and the share of requests sent to the big model drops after a switch. Then open the **Recorded runs** list and load the live recording, which lists its Adaption AutoScientist run and dataset ids.
+**Two minutes:** open the app. The banner says which mode it is in. In simulated mode, press **Send 100 requests** three times and watch the tiles: the training batch fills, a run starts, the gate decides, and the share of requests sent to the big model drops after a switch. Then open the **Recorded runs** list and load the live recording, which lists its Adaption AutoScientist run and dataset ids. In that live recording the gate rejected the trained model: it passed 25 of 94 held-out questions, against 57 of 94 for the current model, so the current model stayed. See "The live run" in [README.md](README.md).
 
 **Try to break it:** pick or type a question. The first model answers, Molt runs the SQL against the database, and you see both models' queries, rows, tokens and cost. A built-in question that fails, with a checked fix, joins the next training batch on screen. A typed question has no gold answer, so its mistake is kept for review but not trained on: anyone can type into a public demo. Exam questions (the chips under the box) are answered but never kept, which is how the gate stays honest.
 
@@ -10,7 +10,7 @@
 - AutoScientist is driven only through calls in Adaption's docs: `datasets.upload_file`, `datasets.get_status`, `autoscientist.create` with augmentation rows and an idempotency key derived from the batch, `get`, `cancel`, streaming `download`. A test runs the whole live path against a fake shaped like those calls.
 - Runs take hours, so nothing blocks: the server's ticker checks the run and gates the result when it lands. A failed run returns its mistakes and the next one waits for twice the batch.
 - Model SQL runs read-only behind three guards: a statement filter, SQLite's authorizer and a 2-second time limit. Provider errors become failed attempts, not crashes.
-- 58 tests, including the page script rendering real API responses.
+- 67 tests, including the page script rendering real API responses.
 
 ## Innovation
 

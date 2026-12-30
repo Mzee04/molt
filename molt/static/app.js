@@ -59,6 +59,17 @@ function renderStatus(s) {
   if (s.last_report) renderGate(s.last_report);
 }
 
+// Recordings made before the wording fix stored "dropped -11.1%" and a bare McNemar line for a
+// significant result in the wrong direction. Show the same facts in plain words; the file is unchanged.
+function cleanReason(x, r) {
+  let s = String(x ?? "").replace(/never-trained families dropped -([\d.]+%)/, "never-trained families dropped by $1");
+  const h = r && r.heldout;
+  if (h && h.gain < 0 && /^McNemar p = \S+ on \d+ disagreements$/.test(s)) {
+    s += `, but the trained model lost more of them (${h.c} to ${h.b})`;
+  }
+  return s;
+}
+
 function ci(c) { return `${pct(c[0])}–${pct(c[1])}`; }
 
 function renderFamilyTable(families, incName, candName) {
@@ -115,7 +126,7 @@ function renderGate(r) {
         </tr>
       </tbody>
     </table>
-    <ul class="gate-reasons">${r.reasons.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+    <ul class="gate-reasons">${r.reasons.map((x) => `<li>${esc(cleanReason(x, r))}</li>`).join("")}</ul>
     ${renderFamilyTable(r.per_family, r.incumbent, r.candidate)}`;
 }
 

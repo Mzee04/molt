@@ -11,3 +11,8 @@ runs/checkpoint*/
 .DS_Store
 build/
 *.egg-info/
+# local run state and gate logs from the live run; only runs/real-*.json is meant to be committed
+runs/*.db*
+runs/*.log
+# demo video build files (large voice model, frames); the final video is delivered separately
+video/

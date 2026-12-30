@@ -23,6 +23,23 @@ Built for the Zyrelyx Global AI Hackathon (December 2026). All code was written 
 
 The web app shows a banner in simulated mode, every simulated gate report says so, and recordings carry their mode and a checksum. Simulated numbers are never presented as results. Real results come only from a live run, recorded with its AutoScientist run and dataset ids (see [RUNBOOK.md](RUNBOOK.md)).
 
+## The live run: the gate caught a bad update
+
+The one real run is recorded in [`runs/real-20261229.json`](runs/real-20261229.json). It is labelled `live`, lists its AutoScientist run id (`34b03471-9498-416e-96f1-2345ada3d6ef`) and dataset id (`ddb636b4-f868-46c6-9910-5d0f561201e3`), and its checksum matches. Every number in this section comes from that file.
+
+Molt kept 40 mistakes from the cheap model (`gemma-4-26b-a4b-it`), all checked against gold queries, and none of them was an exam question. AutoScientist trained a LoRA on them and finished with a best win rate of 0.4097, its own measure against its base model. Molt does not use that number. It served the trained model and ran its own gate:
+
+| Exam | Current model (`gemma-4-26b-a4b-it`) | Trained model |
+|---|---|---|
+| Held-out questions (94) | 57/94 (60.6%) | 25/94 (26.6%) |
+| Never-trained families (45) | 45/45 (100%) | 40/45 (88.9%) |
+
+The gate **rejected** the trained model, and `gemma-4-26b-a4b-it` stayed in place. On the held-out questions the trained model won 12 disagreements and lost 44 (McNemar p = 2.09e-05, a significant difference in the wrong direction). On the never-trained families it fell 11.1 points, past the 5-point limit. It did better on some families (`top3_customer_share` 2/7 to 7/7, `category_rank_in_store` 8/14 to 12/14) and collapsed on others (`category_mom` 13/17 to 0/17, `mom_growth` 13/16 to 0/16).
+
+That rejection is the result: a trained update only goes live if it proves itself on questions it never trained on, and this one did not. Because nothing was promoted, the rollback monitor never started, and there is no "after the switch" cost or escalation change to report.
+
+Two notes for readers of the file. The baseline taken before training scored the cheap model at 58/94 held-out and 42/45 on the never-trained families, and the big model (`qwen3.5-397b`) at 90/94 and 45/45; the gate's own pass scored the cheap model at 57/94 and 45/45. And the recording stores the gate's reasons as first written, including "never-trained families dropped -11.1%"; the app shows that line as "dropped by 11.1%".
+
 ## The demo agent
 
 Molt wraps any agent whose answers can be checked. The demo agent answers questions about a seeded retail database (five shops in Lagos, Abuja, Ibadan, Port Harcourt and Kano; 40 products, 300 customers, about 4,800 sales in 2026) by writing SQLite queries.
@@ -78,7 +95,7 @@ molt/
 ```bash
 pip install -r requirements.txt
 python -m molt serve            # http://localhost:8000, simulated mode (no keys)
-python -m pytest -q             # 58 tests
+python -m pytest -q             # 67 tests
 ```
 
 In simulated mode, press **Send 100 requests** a few times to watch a batch fill, a run start, the gate decide and the escalation rate drop.
@@ -97,7 +114,7 @@ Deploy: the `Dockerfile` runs on Render (`render.yaml`), Hugging Face Spaces or 
 
 ## Tests
 
-58 pytest tests: database determinism, every gold query, the split, SQL extraction and refusal of writes, the authorizer, timeouts, row comparison, McNemar and Wilson against known values, SPRT rollback and false-alarm rate, gate decision rules, exam-leak checks, augmentation arithmetic against Adaption's quickstart, the Adaption trainer against a fake shaped like the SDK calls in Adaption's docs, the OpenAI-compatible client, the full loop in simulated mode, the live path from cascade to AutoScientist to endpoint to gate with fakes, failed-run backoff, provider errors, restarts, the web API with rate limits, recordings and tampering, and the page script rendering real API responses in Node.
+67 pytest tests: database determinism, every gold query, the split, SQL extraction and refusal of writes, the authorizer, timeouts, row comparison, McNemar and Wilson against known values, SPRT rollback and false-alarm rate, gate decision rules, exam-leak checks, augmentation arithmetic against Adaption's quickstart, the Adaption trainer against a fake shaped like the SDK calls in Adaption's docs, the OpenAI-compatible client, the full loop in simulated mode, the live path from cascade to AutoScientist to endpoint to gate with fakes, failed-run backoff, provider errors, restarts, the web API with rate limits, recordings and tampering, and the page script rendering real API responses in Node.
 
 ## Honest limits
 

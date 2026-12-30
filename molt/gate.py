@@ -141,11 +141,15 @@ def decide(held: Paired, unseen: Paired, rules: GateRules) -> tuple[str, list[st
     if held.p_value >= rules.alpha:
         ok = False
         reasons.append(f"McNemar p = {held.p_value:.3g} on {held.b + held.c} disagreements is not under {rules.alpha}")
+    elif held.gain < 0:
+        # significant, but the wrong way round: the trained model lost more of the disagreements
+        reasons.append(f"McNemar p = {held.p_value:.3g} on {held.b + held.c} disagreements, "
+                       f"but the trained model lost more of them ({held.c} to {held.b})")
     else:
         reasons.append(f"McNemar p = {held.p_value:.3g} on {held.b + held.c} disagreements")
     if unseen.gain < -rules.unseen_margin:
         ok = False
-        reasons.append(f"never-trained families dropped {unseen.gain:+.1%}, past the {rules.unseen_margin:.0%} limit")
+        reasons.append(f"never-trained families dropped by {-unseen.gain:.1%}, past the {rules.unseen_margin:.0%} limit")
     else:
         reasons.append(f"never-trained families changed {unseen.gain:+.1%}, within the {rules.unseen_margin:.0%} limit")
     return ("promote" if ok else "reject"), reasons

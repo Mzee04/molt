@@ -19,10 +19,10 @@ Teams pay big-model prices for the same kinds of request forever, even when most
 ## What it does
 Molt sits in front of an agent. A cheap model answers first and a verifier checks every answer. When the cheap model fails, the big model answers, and if its fix passes the same check the pair is kept. Once 40 mistakes are kept, Molt sends them to Adaption, where AutoScientist grows them into a full training set and trains a model. The trained model takes over only if it beats the current one on held-out questions in a paired McNemar test and does not get worse on families it never trained on. After the switch, a sequential test watches its live failure rate and rolls it back if that climbs.
 
-In the live run, the cheap model passed [x]% of held-out questions and the big model [y]%. After one AutoScientist run (run id [id]) on [n] kept mistakes, the trained model passed [z]% (McNemar p = [p]), and the share of requests sent to the big model fell from [a]% to [b]%.
+In the live run (recorded in runs/real-20261229.json), Molt kept 40 mistakes from the cheap model, gemma-4-26b-a4b-it, and sent them to AutoScientist (run id 34b03471-9498-416e-96f1-2345ada3d6ef). Before training, the cheap model passed 58 of 94 held-out questions and the big model, qwen3.5-397b, passed 90 of 94. The trained model then faced the gate and did worse: 25 of 94 held-out questions, against 57 of 94 for the current model on the same questions (it won 12 disagreements and lost 44, McNemar p = 2.09e-05). On the 45 questions from families it never trained on, it passed 40, against 45 for the current model. The gate rejected it, and the cheap model stayed in place. That is the gate doing its job: a trained update goes live only if it wins on questions it never trained on. Because nothing was switched, there is no after-switch change in cost or escalation to report.
 
 ## How we built it
-Python, FastAPI and SQLite, with a plain HTML page. The demo agent writes SQL over a seeded database of five Nigerian shops, so every verdict is computed by running the query read-only and comparing rows with a hand-written gold query. Adaption's SDK provides the hosted models (`gemma-4-26b-a4b-it` first, `qwen3.5-397b` as fallback) and AutoScientist (`datasets.upload_file`, `autoscientist.create` with augmentation and an idempotency key, `get`, `download`). The trained checkpoint is served on an OpenAI-compatible endpoint. Statistics (McNemar exact, Wilson intervals, Wald's SPRT) are written from scratch. 58 tests cover the verifier, the statistics, the gate, the exam-leak checks, the live path against SDK-shaped fakes, the web API and the page script.
+Python, FastAPI and SQLite, with a plain HTML page. The demo agent writes SQL over a seeded database of five Nigerian shops, so every verdict is computed by running the query read-only and comparing rows with a hand-written gold query. Adaption's SDK provides the hosted models (`gemma-4-26b-a4b-it` first, `qwen3.5-397b` as fallback) and AutoScientist (`datasets.upload_file`, `autoscientist.create` with augmentation and an idempotency key, `get`, `download`). The trained checkpoint is served on an OpenAI-compatible endpoint. Statistics (McNemar exact, Wilson intervals, Wald's SPRT) are written from scratch. 67 tests cover the verifier, the statistics, the gate, the exam-leak checks, the live path against SDK-shaped fakes, the web API and the page script.
 
 ## Challenges
 - An AutoScientist run takes far longer than a demo, so nothing in Molt waits on it: the run id is stored, a ticker checks it, and the gate runs when the checkpoint is served. The app replays recorded live runs for judges.
@@ -31,10 +31,10 @@ Python, FastAPI and SQLite, with a plain HTML page. The demo agent writes SQL ov
 - The rules disqualify made-up results, so simulated mode is labelled everywhere, and recordings carry their mode, their Adaption run ids and a checksum.
 
 ## Accomplishments
-A closed loop from a failed answer to a trained, gated, deployed replacement, with a statistical reason for every switch and an automatic way back.
+A closed loop from a failed answer to a trained and gated replacement, with a statistical reason for every decision. In the live run that decision was a rejection, and the gate caught a trained model that had got much worse before it could reach users.
 
 ## What we learned
-[From the run: for example, which question families the cheap model failed most, and how many mistakes it took to move them.]
+Training on your own mistakes can make a model worse, not only better. The trained model improved on some families (top3_customer_share went from 2 of 7 to 7 of 7) and collapsed on others (category_mom went from 13 of 17 to 0 of 17, mom_growth from 13 of 16 to 0 of 16). AutoScientist's own best win rate for the run was 0.4097, which is why Molt measures every candidate on its own held-out exam before switching.
 
 ## What's next
 Verifiers for other agents (tool calls against a schema, extraction against a form, code against tests), warm starts from the previous checkpoint, and per-family routing so a trained model takes over only the kinds of request it has proved itself on.

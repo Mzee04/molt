@@ -103,8 +103,15 @@ def main(argv=None) -> int:
         if job is None:
             print("no run to download", file=sys.stderr)
             return 1
+        if not hasattr(m.trainer, "download"):
+            print("download needs live mode: the simulated trainer has no checkpoint", file=sys.stderr)
+            return 1
         os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
-        print(m.trainer.download(job, args.out))
+        try:
+            print(m.trainer.download(job, args.out))
+        except RuntimeError as e:
+            print(str(e), file=sys.stderr)
+            return 1
         return 0
 
     if args.cmd == "attach":
