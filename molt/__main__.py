@@ -18,7 +18,7 @@ import json
 import os
 import sys
 
-from . import factory, gate, recording, traffic
+from . import diagnose, factory, gate, perturb, recording, traffic
 
 
 def _print(d):
@@ -39,6 +39,10 @@ def main(argv=None) -> int:
     a.add_argument("--price-in", type=float); a.add_argument("--price-out", type=float)
     e = sub.add_parser("export"); e.add_argument("--out", required=True); e.add_argument("--note", default="")
     sd = sub.add_parser("sim-demo"); sd.add_argument("--out", default="runs/sim-demo.json"); sd.add_argument("--n", type=int, default=600)
+    sub.add_parser("registry")
+    mx = sub.add_parser("mix-preview"); mx.add_argument("--share", type=float, default=0.5)
+    sub.add_parser("perturb-report")
+    sub.add_parser("diagnose")
     args = ap.parse_args(argv)
 
     if args.cmd == "serve":
@@ -126,6 +130,45 @@ def main(argv=None) -> int:
         os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
         b = recording.export(m, args.out, note=args.note)
         print(f"wrote {args.out} ({b['provenance']['mode']}), sha256 {b['sha256'][:12]}")
+        return 0
+
+    if args.cmd == "registry":
+        _print(m.store.registry())
+        return 0
+
+    if args.cmd == "mix-preview":
+        _print(m.training_mix(args.share))
+        return 0
+
+    if args.cmd == "perturb-report":
+        unused = m.store.mistakes()
+        kept, dropped = perturb.filter_mistakes(m.conn, unused, m.by_id)
+        _print({"checked": len(unused), "survived": len(kept), "dropped": len(dropped),
+                "dropped_ids": [d["id"] for d in dropped],
+                "reasons": {d["id"]: d.get("perturb", {}).get("reason") for d in dropped}})
+        return 0
+
+    if args.cmd == "diagnose":
+        report = m.last_report.to_dict() if m.last_report else m.store.get("last_report")
+        if not report:
+            print("no gate report to diagnose", file=sys.stderr)
+            return 1
+        per_case = report.get("per_case") or []
+        per_family = report.get("per_family") or []
+        if report.get("diagnostics"):
+            _print(report["diagnostics"])
+            return 0
+        # Older recordings stored pass/fail only. Reconstruct what we can.
+        class _U:
+            def __init__(self, d):
+                self.n = d["n"]; self.gain = d.get("gain", d["candidate_rate"] - d["incumbent_rate"])
+                self.incumbent_pass = d["incumbent_pass"]; self.candidate_pass = d["candidate_pass"]
+                self.incumbent_rate = d["incumbent_rate"]; self.candidate_rate = d["candidate_rate"]
+        diag = diagnose.diagnose_report(per_case, per_family, _U(report["unseen"]))
+        if not any(r.get("candidate_reason") for r in per_case):
+            diag["note"] = ("this report stored pass/fail only, so failure reasons and "
+                            "same-wrong-answer fingerprints are incomplete")
+        _print(diag)
         return 0
     return 1
 

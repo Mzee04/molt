@@ -198,6 +198,12 @@ def test_live_promotion_monitor_survives_a_restart(tmp_path, monkeypatch):
     gen = m.generation
     # simulate process restart: new store on same file, live factory restores endpoint then monitor
     monkeypatch.setenv("MOLT_MODE", "live")
+    # CI does not install the Adaption SDK. Stub the import so factory.build can
+    # restore the saved endpoint and monitor. This path does not call Adaption.
+    import sys
+    import types
+    if "adaption" not in sys.modules:
+        monkeypatch.setitem(sys.modules, "adaption", types.ModuleType("adaption"))
     m2 = factory.build(db_path=db)
     assert m2.incumbent.name == "molt"
     assert m2.generation == gen

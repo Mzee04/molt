@@ -44,7 +44,13 @@ class Case:
 
     @property
     def bucket(self) -> int:
-        return int(hashlib.sha256(self.id.encode()).hexdigest()[:8], 16) % 100
+        return bucket_for(self.id, 0)
+
+
+def bucket_for(case_id: str, vintage: int = 0) -> int:
+    """Held-out membership for one exam vintage. Vintage 0 is the original split."""
+    key = case_id if vintage == 0 else f"v{vintage}|{case_id}"
+    return int(hashlib.sha256(key.encode()).hexdigest()[:8], 16) % 100
 
 
 def _cid(family: str, *params) -> str:
@@ -216,16 +222,45 @@ class Split:
     unseen: list[Case]         # families never trained on: the regression check
 
 
-def split(cases: list[Case]) -> Split:
+def split(cases: list[Case], vintage: int = 0) -> Split:
     train, heldout, unseen = [], [], []
     for c in cases:
         if c.family in UNSEEN_FAMILIES:
             unseen.append(c)
-        elif c.bucket < HELDOUT_PERCENT:
+        elif bucket_for(c.id, vintage) < HELDOUT_PERCENT:
             heldout.append(c)
         else:
             train.append(c)
     return Split(train, heldout, unseen)
+
+
+def exam_cases(cases: list[Case], vintages: list[int] | tuple[int, ...] = (0,)) -> list[Case]:
+    """Held-out cases from every listed vintage, plus the never-trained families."""
+    seen: set[str] = set()
+    out: list[Case] = []
+    unseen = [c for c in cases if c.family in UNSEEN_FAMILIES]
+    for c in unseen:
+        seen.add(c.id)
+        out.append(c)
+    for v in vintages:
+        for c in split(cases, v).heldout:
+            if c.id not in seen:
+                seen.add(c.id)
+                out.append(c)
+    return out
+
+
+def serving_split(cases: list[Case], vintage: int = 0) -> Split:
+    """Traffic excludes every exam question from vintage 0 and the current vintage.
+
+    A later retrain draws a fresh held-out set. Those questions, and the original
+    held-out set kept as a second vintage, must stay out of training.
+    """
+    vintages = (0,) if vintage == 0 else (0, vintage)
+    exam_ids = {c.id for c in exam_cases(cases, vintages)}
+    train = [c for c in cases if c.id not in exam_ids and c.family not in UNSEEN_FAMILIES]
+    current = split(cases, vintage)
+    return Split(train, current.heldout, current.unseen)
 
 
 def families(cases: list[Case]) -> list[str]:

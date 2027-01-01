@@ -132,6 +132,22 @@ def events(limit: int = 60):
     return molt().store.events(min(limit, 500))
 
 
+@app.get("/api/registry")
+def registry(limit: int = 50):
+    return molt().store.registry(min(limit, 200))
+
+
+@app.get("/api/replay")
+def replay(limit: int = 50):
+    rows = molt().store.replay()
+    return {"n": len(rows), "rows": rows[: min(limit, 200)]}
+
+
+@app.get("/api/mix-preview")
+def mix_preview(share: float = 0.5):
+    return molt().training_mix(share)
+
+
 @app.get("/api/traces")
 def traces(limit: int = 30):
     out = []
@@ -151,6 +167,7 @@ def questions(n: int = 8, seed: int | None = None):
     return {"traffic": [{"question": c.question, "family": c.family} for c in train],
             "exam": [{"question": c.question, "family": c.family,
                       "why": "never-trained family" if c.family in workload.UNSEEN_FAMILIES else "held-out case"} for c in exam],
+            "vintage": m.vintage,
             "free_text": m.mode == "live"}
 
 
