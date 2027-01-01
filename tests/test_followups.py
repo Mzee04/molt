@@ -59,7 +59,10 @@ def test_gold_fix_survives_one_row_change_and_hardcoded_answer_does_not():
     gold_rows, err, _ = __import__("molt.verifier", fromlist=["run"]).run(conn, case.gold_sql)
     assert err is None and gold_rows
     survived = perturb.survives(conn, case.gold_sql, case.gold_sql, ordered=case.ordered)
-    assert survived["kept"] and survived["reason"] in ("survived", "inconclusive")
+    assert survived["kept"] and survived["reason"] == "survived" and survived["gold_changed"]
+    mom = next(c for c in workload.generate(conn) if c.family == "category_mom")
+    mom_ok = perturb.survives(conn, mom.gold_sql, mom.gold_sql, ordered=mom.ordered)
+    assert mom_ok["kept"] and mom_ok["reason"] == "survived" and mom_ok["gold_changed"]
     # A constant that matches the original answer cannot follow a real data change.
     value = gold_rows[0][0]
     hardcoded = f"SELECT {value}"

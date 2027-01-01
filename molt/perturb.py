@@ -13,7 +13,7 @@ import random
 
 from . import verifier
 
-MAX_TRIES = 24
+MAX_TRIES = 240
 
 
 def _candidates(conn, rng: random.Random) -> list[tuple[str, tuple]]:
@@ -22,15 +22,26 @@ def _candidates(conn, rng: random.Random) -> list[tuple[str, tuple]]:
     rng.shuffle(sales)
     rng.shuffle(products)
     out: list[tuple[str, tuple]] = []
-    for sid in sales[:12]:
-        out.append(("UPDATE sales SET qty = qty + 5 WHERE sale_id = ?", (sid,)))
+    # Strong one-row edits: a +5 qty bump can vanish under ROUND(..., 1) or
+    # leave a ranking unchanged, which would make the check inconclusive.
+    for pid in products:
+        out.append(("UPDATE products SET unit_price = unit_price * 5 + 250 WHERE product_id = ?", (pid,)))
+    for sid in sales[:30]:
+        out.append(("UPDATE sales SET qty = qty * 20 + 40 WHERE sale_id = ?", (sid,)))
         out.append((
-            "UPDATE sales SET discount = CASE WHEN discount >= 0.15 THEN 0.0 ELSE 0.25 END WHERE sale_id = ?",
+            "UPDATE sales SET discount = 0, qty = qty * 10 + 20 WHERE sale_id = ?",
             (sid,),
         ))
+        out.append(("UPDATE sales SET sold_on = date(sold_on, '+1 day') WHERE sale_id = ?", (sid,)))
         out.append(("UPDATE sales SET sold_on = date(sold_on, '+40 days') WHERE sale_id = ?", (sid,)))
-    for pid in products[:8]:
-        out.append(("UPDATE products SET unit_price = unit_price + 250 WHERE product_id = ?", (pid,)))
+        out.append((
+            "UPDATE sales SET product_id = CASE WHEN product_id = 1 THEN 2 ELSE 1 END WHERE sale_id = ?",
+            (sid,),
+        ))
+        out.append((
+            "UPDATE sales SET store_id = CASE WHEN store_id = 1 THEN 2 ELSE 1 END WHERE sale_id = ?",
+            (sid,),
+        ))
     return out[:MAX_TRIES]
 
 

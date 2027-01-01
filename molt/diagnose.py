@@ -10,7 +10,7 @@ policy) or scattering errors (forgetting).
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import Counter
 
 WRONG_ROW_REASONS = frozenset({"wrong_result", "mismatch"})
 EXECUTION_REASONS = frozenset({
@@ -75,13 +75,6 @@ def failure_summary(per_case: list[dict], *, side: str = "candidate") -> dict:
         "reasons": dict(by_reason),
         "by_family": by_family,
     }
-
-
-def _family_groups(per_case: list[dict]) -> dict[str, list[dict]]:
-    grouped: dict[str, list[dict]] = defaultdict(list)
-    for row in per_case:
-        grouped[row.get("family") or "unknown"].append(row)
-    return grouped
 
 
 def collapsed_families(per_family: list[dict]) -> list[dict]:

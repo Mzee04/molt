@@ -313,14 +313,10 @@ def run_gate(conn, incumbent, candidate, heldout, unseen, gold_cache, teacher_co
         "looks_used": looks_used,
         "alpha_used": rules.look_alpha(),
     }
-    costs_i = ih + iu + (il or [])
-    costs_c = ch + cu + (cl or [])
-    cost_i = ihc + iuc
-    cost_c = chc + cuc
     return GateReport(
         incumbent.name, candidate.name, held, uns,
-        _cascade_cost(costs_i if il is None else ih + iu, cost_i, teacher_cost),
-        _cascade_cost(costs_c if cl is None else ch + cu, cost_c, teacher_cost),
+        _cascade_cost(ih + iu, ihc + iuc, teacher_cost),
+        _cascade_cost(ch + cu, chc + cuc, teacher_cost),
         decision, reasons, mode, per_case, per_family, failure, diagnostics,
         None if same_legacy else legacy_pair, vintage, 0, rules.look_alpha(), looks_used, exam,
     )

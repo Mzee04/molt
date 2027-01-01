@@ -152,7 +152,8 @@ class Molt:
                 if tv.passed and not is_exam:
                     keep = True
                     if self.config.perturb_pairs and case is not None:
-                        chk = perturb.survives(self.conn, case.gold_sql, t.sql, ordered=case.ordered, seed=0)
+                        chk = perturb.survives(self.conn, case.gold_sql, t.sql, ordered=case.ordered,
+                                               seed=case.bucket)
                         if not chk["kept"]:
                             keep = False
                             self.store.event("pair_dropped_perturbation", case_id=case.id, family=case.family,
