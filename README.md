@@ -54,27 +54,29 @@ Molt wraps any agent whose answers can be checked. The demo agent answers questi
 ```
 molt/
   shopdb.py     seeded database and schema text
-  workload.py   question families, gold queries, the fixed train / held-out / never-trained split
+  workload.py   question families, gold queries, vintage train / held-out / never-trained splits
   verifier.py   read-only SQL execution (statement filter + SQLite authorizer + time limit), row comparison
   models.py     Adaption Responses client, OpenAI-compatible client, seeded simulator, price table
   agent.py      prompt, one attempt, provider errors turned into failed attempts
   loop.py       the cascade, mistake keeping, training trigger, tick, gate hand-off, promotion, rollback
-  dataset.py    mistakes to training rows, exam-leak checks, Adaption's augmentation arithmetic
+  dataset.py    mistakes to training rows, exam-leak checks, replay mix, Adaption's augmentation arithmetic
+  perturb.py    one-row database change: keep a fix only if it still matches gold
   trainer.py    AdaptionTrainer (upload_file, get_status, autoscientist.create/get/cancel/download), SimTrainer
   gate.py       paired evaluation, McNemar exact test, Wilson intervals, cascade cost, decision rules
+  diagnose.py   failure-reason split, same-wrong-answer check, never-trained control signal
   stats.py      McNemar, Wilson, Wald's SPRT
-  store.py      SQLite: traces, mistakes, events, saved state
+  store.py      SQLite: traces, mistakes, replay buffer, candidate registry, events, saved state
   recording.py  export and load runs with provenance and a checksum
   server.py     FastAPI app, rate limits, background ticker
   static/       the page (no build step)
   __main__.py   command line
 ```
 
-**Request path.** `Molt.handle(question)` sends the question to the current model. The answer's SQL is checked (`agent.check` → `verifier.check`). If it fails, the big model answers; if the big model's answer passes the same check, the question, the failed SQL and the fix are stored as a mistake. Every request is stored as a trace with tokens, cost and the verdict's source.
+**Request path.** `Molt.handle(question)` sends the question to the current model. The answer's SQL is checked (`agent.check` → `verifier.check`). If it fails, the big model answers; if the big model's answer passes the same check, Molt changes one row in a rolled-back copy of the database and keeps the pair only when the fix still matches gold. Passing train-side answers go into a replay buffer. Every request is stored as a trace with tokens, cost and the verdict's source.
 
-**Training.** Once 40 unused mistakes are waiting (`MOLT_BATCH`), `dataset.build` turns them into prompt and completion rows, drops anything that touches the exam, and computes augmentation the way Adaption's quickstart does (grow domain rows to 1,000, add 40% general rows against forgetting). `AdaptionTrainer.submit` uploads a CSV, waits for ingestion, and starts an AutoScientist instruction run with an idempotency key derived from the batch, so a retry cannot start a second paid run. Runs can take hours, so the loop records the run id and checks on it from `tick()`.
+**Training.** Once 40 unused mistakes are waiting (`MOLT_BATCH`), `dataset.build` turns them into prompt and completion rows, drops anything that touches the exam, re-runs the one-row check, and computes augmentation the way Adaption's quickstart does (grow domain rows to 1,000, add 40% general rows against forgetting). `python -m molt mix-preview` shows a 50/50 mix of replayed passes and fixes; that mix is not sent unless `LoopConfig.mix_replay` is on. `AdaptionTrainer.submit` uploads a CSV, waits for ingestion, and starts an AutoScientist instruction run with an idempotency key derived from the batch, so a retry cannot start a second paid run. Runs can take hours, so the loop records the run id and checks on it from `tick()`.
 
-**Gate.** When the run succeeds, the trained model is served on an endpoint and attached. It is asked in one user turn (instructions plus question), the same shape as its training rows. Both models answer every exam question. On the held-out set the candidate must gain at least 3 points and win McNemar's exact test at p < 0.05 on the questions where the two disagree. On the never-trained families it may not drop by more than 5 points. The report also gives Wilson 95% intervals and the cost per request including big-model fallbacks.
+**Gate.** When the run succeeds, the trained model is served on an endpoint and attached. It is asked in one user turn (instructions plus question), the same shape as its training rows. Both models answer every exam question. Each retrain spends a fixed slice of alpha (`0.05 / 4 = 0.0125`). The first look uses the original held-out vintage; later looks draw a fresh held-out set and still report the original set beside it. On the held-out set the candidate must gain at least 3 points and win McNemar's exact test at the per-retrain alpha. No held-out family may drop by more than 20 points. On the never-trained families it may not drop by more than 5 points. The report logs why each question failed (wrong rows versus SQL that never ran), stores a registry row for the candidate and its training set, and adds diagnostics for collapsed families and the never-trained control. Wilson 95% intervals and the cost per request including big-model fallbacks are unchanged.
 
 **Rollback.** After a promotion, Wald's sequential probability ratio test watches the new model's live failures. H0 is the worst failure rate the gate's 95% interval allows, H1 is 10 points worse. Crossing the upper bound rolls back to the previous model. In tests, a model held at its promised failure rate is falsely rolled back in under 8% of 150-request streams, and a model failing at 40% against a promised 10% is rolled back within 120 requests.
 
@@ -95,7 +97,11 @@ molt/
 ```bash
 pip install -r requirements.txt
 python -m molt serve            # http://localhost:8000, simulated mode (no keys)
-python -m pytest -q             # 67 tests
+python -m pytest -q             # 81 tests
+python -m molt perturb-report   # how many kept fixes survive a one-row data change
+python -m molt mix-preview      # 50/50 replay mix, no training job
+python -m molt registry         # every gated candidate and its training set
+python -m molt diagnose         # failure split, control drop, same-wrong-answer
 ```
 
 In simulated mode, press **Send 100 requests** a few times to watch a batch fill, a run start, the gate decide and the escalation rate drop.
@@ -114,7 +120,7 @@ Deploy: the `Dockerfile` runs on Render (`render.yaml`), Hugging Face Spaces or 
 
 ## Tests
 
-67 pytest tests: database determinism, every gold query, the split, SQL extraction and refusal of writes, the authorizer, timeouts, row comparison, McNemar and Wilson against known values, SPRT rollback and false-alarm rate, gate decision rules, exam-leak checks, augmentation arithmetic against Adaption's quickstart, the Adaption trainer against a fake shaped like the SDK calls in Adaption's docs, the OpenAI-compatible client, the full loop in simulated mode, the live path from cascade to AutoScientist to endpoint to gate with fakes, failed-run backoff, provider errors, restarts, the web API with rate limits, recordings and tampering, and the page script rendering real API responses in Node.
+81 pytest tests: database determinism, every gold query, the split, SQL extraction and refusal of writes, the authorizer, timeouts, row comparison, McNemar and Wilson against known values, SPRT rollback and false-alarm rate, gate decision rules, the per-family floor, the per-retrain alpha budget, exam-leak checks, the one-row perturbation check, the replay mix, failure-reason logging, collapse diagnostics, the candidate registry, augmentation arithmetic against Adaption's quickstart, the Adaption trainer against a fake shaped like the SDK calls in Adaption's docs, the OpenAI-compatible client, the full loop in simulated mode, the live path from cascade to AutoScientist to endpoint to gate with fakes, failed-run backoff, provider errors, restarts, the web API with rate limits, recordings and tampering, and the page script rendering real API responses in Node.
 
 ## Honest limits
 

@@ -23,6 +23,14 @@ CREATE TABLE IF NOT EXISTS mistakes (
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, kind TEXT, detail TEXT);
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS replay (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, case_id TEXT, family TEXT,
+  question TEXT UNIQUE, sql TEXT, model TEXT);
+CREATE TABLE IF NOT EXISTS registry (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, decision TEXT, candidate TEXT,
+  incumbent TEXT, run_id TEXT, dataset_id TEXT, vintage INTEGER, legacy_vintage INTEGER,
+  looks_used INTEGER, alpha_used REAL, mistake_ids TEXT, families TEXT,
+  training_rows TEXT, report TEXT);
 """
 
 
@@ -90,6 +98,57 @@ class Store:
         with self.lock:
             self.conn.executemany("UPDATE mistakes SET run_id = ? WHERE id = ?", [(run_id, i) for i in ids])
             self.conn.commit()
+
+    # replay buffer of the current model's own passing queries
+    def add_replay(self, **r) -> int | None:
+        with self.lock:
+            try:
+                cur = self.conn.execute(
+                    "INSERT INTO replay (ts, case_id, family, question, sql, model) VALUES (?,?,?,?,?,?)",
+                    (self.clock(), r.get("case_id"), r.get("family"), r["question"], r["sql"], r.get("model")))
+            except sqlite3.IntegrityError:
+                return None
+            self.conn.commit()
+            return cur.lastrowid
+
+    def replay(self, limit: int | None = None) -> list[dict]:
+        with self.lock:
+            q = "SELECT * FROM replay ORDER BY id"
+            if limit:
+                q += f" LIMIT {int(limit)}"
+            return [dict(r) for r in self.conn.execute(q).fetchall()]
+
+    def replay_count(self) -> int:
+        with self.lock:
+            return self.conn.execute("SELECT COUNT(*) FROM replay").fetchone()[0]
+
+    # rejected / promoted candidates and the training set they came from
+    def add_registry(self, **row) -> int:
+        with self.lock:
+            cur = self.conn.execute(
+                "INSERT INTO registry (ts, decision, candidate, incumbent, run_id, dataset_id, vintage,"
+                " legacy_vintage, looks_used, alpha_used, mistake_ids, families, training_rows, report)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (self.clock(), row["decision"], row.get("candidate"), row.get("incumbent"),
+                 row.get("run_id"), row.get("dataset_id"), row.get("vintage"), row.get("legacy_vintage"),
+                 row.get("looks_used"), row.get("alpha_used"),
+                 json.dumps(row.get("mistake_ids") or [], default=str),
+                 json.dumps(row.get("families") or {}, default=str),
+                 json.dumps(row.get("training_rows") or [], default=str),
+                 json.dumps(row.get("report") or {}, default=str)))
+            self.conn.commit()
+            return cur.lastrowid
+
+    def registry(self, limit: int = 50) -> list[dict]:
+        with self.lock:
+            rows = self.conn.execute("SELECT * FROM registry ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                for k in ("mistake_ids", "families", "training_rows", "report"):
+                    d[k] = json.loads(d[k] or ("[]" if k != "families" and k != "report" else "{}"))
+                out.append(d)
+            return out
 
     # events
     def event(self, kind: str, **detail) -> dict:

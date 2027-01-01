@@ -78,7 +78,14 @@ export MOLT_CANDIDATE_API_KEY=...          # only if your endpoint needs one
 python -m molt attach --base-url http://<host>:8000/v1 --model molt --price-in <price> --price-out <price>
 ```
 
-Both models answer the whole exam. You get the held-out pass rates with 95% intervals, McNemar's p-value, the never-trained families check, cost per request, and promote or reject.
+Both models answer the whole exam. You get the held-out pass rates with 95% intervals, McNemar's p-value at the per-retrain alpha (`0.05 / 4`), the never-trained families check, the per-family floor, cost per request, and promote or reject. The report also splits failures into wrong rows versus SQL that never ran.
+
+```bash
+python -m molt registry         # the candidate, run id, and training rows for this look
+python -m molt diagnose         # control-condition drop and same-wrong-answer on collapsed families
+python -m molt perturb-report   # how many stored fixes still match gold after one row changes
+python -m molt mix-preview      # preview a 50/50 mix of passing queries and fixes; does not train
+```
 
 ## 9. Show the effect (only if promoted; the 29 Dec 2026 live run was rejected, so this step did not apply)
 

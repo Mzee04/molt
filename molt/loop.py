@@ -16,7 +16,7 @@ import threading
 import time
 from dataclasses import dataclass
 
-from . import agent, dataset, gate, verifier, workload
+from . import agent, dataset, gate, perturb, verifier, workload
 from .models import SimUnsupported
 from .stats import SPRT
 from .trainer import Job
@@ -32,6 +32,9 @@ class LoopConfig:
     train_on_unverified: bool = False  # train on mistakes checked only against the big model (typed questions)
     start_backoff_s: float = 60.0      # base cooldown after a failed training start (doubles per failure)
     async_train: bool = False          # run trainer.submit in a background worker so web requests don't block
+    perturb_pairs: bool = True         # keep a fix only if it survives a one-row database change
+    mix_replay: bool = False           # mix passing queries into the next batch; off until a run asks for it
+    replay_share: float = 0.5          # target share of passing queries when mix_replay is on
 
 
 class Molt:
@@ -48,9 +51,11 @@ class Molt:
         self.config = config or LoopConfig()
         self.rules = rules or gate.GateRules()
         self.cases = cases if cases is not None else workload.generate(conn)
-        self.split = workload.split(self.cases)
         self.by_question = {c.question: c for c in self.cases}
-        self._heldout_ids = {c.id for c in self.split.heldout}
+        self.by_id = {c.id: c for c in self.cases}
+        self.gate_looks = int(self.store.get("gate_looks", 0) or 0)
+        self.vintage = self.gate_looks  # first look uses vintage 0; each later look draws a fresh set
+        self._apply_vintage()
         self.gold = {c.id: verifier.run(conn, c.gold_sql)[0] for c in self.cases}
         self.job: Job | None = None
         self.monitor: SPRT | None = None
@@ -77,6 +82,38 @@ class Molt:
         self.store.event("started", student=student.name, teacher=teacher.name, mode=self.mode,
                          heldout=len(self.split.heldout), unseen=len(self.split.unseen))
 
+    def _apply_vintage(self) -> None:
+        """Serve traffic that is not on vintage 0 or the current held-out vintage."""
+        self.split = workload.serving_split(self.cases, self.vintage)
+        vintages = (0, self.vintage) if self.vintage else (0,)
+        exam = workload.exam_cases(self.cases, vintages)
+        self._exam_ids = {c.id for c in exam}
+        self._heldout_ids = {c.id for c in self.split.heldout}
+        self.legacy_heldout = workload.split(self.cases, 0).heldout
+
+    def _exam_for_training(self):
+        vintages = (0, self.vintage) if self.vintage else (0,)
+        return workload.exam_cases(self.cases, vintages)
+
+    def _build_batch(self, mistakes: list[dict]) -> dataset.Batch:
+        replay = self.store.replay() if self.config.mix_replay else None
+        share = self.config.replay_share if self.config.mix_replay else 0.0
+        return dataset.build(mistakes, self._exam_for_training(), conn=self.conn if self.config.perturb_pairs else None,
+                             cases_by_id=self.by_id, replay=replay, pass_share=share)
+
+    def training_mix(self, pass_share: float | None = None) -> dict:
+        """Preview a ~50/50 mix of replayed passes and kept fixes. Does not start a run."""
+        share = self.config.replay_share if pass_share is None else pass_share
+        unused = self.eligible_mistakes()
+        batch = dataset.build(unused, self._exam_for_training(),
+                              conn=self.conn if self.config.perturb_pairs else None,
+                              cases_by_id=self.by_id, replay=self.store.replay(), pass_share=share)
+        return {"pass_share": share, "fix_rows": batch.fix_rows, "replay_rows": batch.replay_rows,
+                "rows": len(batch.rows), "families": batch.families,
+                "dropped_exact": batch.dropped_exact, "dropped_near": batch.dropped_near,
+                "dropped_perturb": batch.dropped_perturb, "replay_available": self.store.replay_count(),
+                "mistakes_waiting": len(unused)}
+
     @property
     def mode(self) -> str:
         modes = {self.incumbent.mode, self.teacher.mode, getattr(self.trainer, "mode", "live")}
@@ -94,7 +131,7 @@ class Molt:
             case = self.by_question.get(question.strip())
             gold = self.gold[case.id] if case else None
             ordered = case.ordered if case else False
-            is_exam = case is not None and (case.family in workload.UNSEEN_FAMILIES or case.id in self._heldout_ids)
+            is_exam = case is not None and case.id in self._exam_ids
 
             s = agent.attempt(self.incumbent, question)
             t = None
@@ -113,7 +150,18 @@ class Molt:
                 tv = agent.check(self.conn, t, gold_rows=gold, ordered=ordered)
                 answer = t
                 if tv.passed and not is_exam:
-                    mistake_id = -1   # filled after the trace exists
+                    keep = True
+                    if self.config.perturb_pairs and case is not None:
+                        chk = perturb.survives(self.conn, case.gold_sql, t.sql, ordered=case.ordered, seed=0)
+                        if not chk["kept"]:
+                            keep = False
+                            self.store.event("pair_dropped_perturbation", case_id=case.id, family=case.family,
+                                             reason=chk.get("reason"), mutation=chk.get("mutation"))
+                    if keep:
+                        mistake_id = -1   # filled after the trace exists
+            elif sv.passed and case is not None and not is_exam and s.sql:
+                self.store.add_replay(case_id=case.id, family=case.family, question=question,
+                                      sql=s.sql, model=s.model)
             if t is not None and t.cost is not None:
                 self._teacher_costs.append(t.cost)
 
@@ -186,6 +234,8 @@ class Molt:
         self.store.event("training_started", run_id=job.run_id, dataset_id=job.dataset_id, mode=job.mode,
                          rows=job.rows, effective_rows=job.effective_rows, families=batch.families,
                          dropped_exact=batch.dropped_exact, dropped_near=batch.dropped_near,
+                         dropped_perturb=batch.dropped_perturb, replay_rows=batch.replay_rows,
+                         fix_rows=batch.fix_rows,
                          augmentation_domain_rows=batch.augmentation_domain_rows,
                          augmentation_general_rows=batch.augmentation_general_rows)
 
@@ -211,7 +261,7 @@ class Molt:
             # after a failed run or failed start, wait for more mistakes before spending credits on another
             if len(unused) < self.config.batch_threshold * (1 + self.failed_in_row):
                 return False
-            batch = dataset.build(unused, self.split.heldout + self.split.unseen)
+            batch = self._build_batch(unused)
             if not batch.rows:
                 return False
             if self.config.async_train:
@@ -276,17 +326,53 @@ class Molt:
         with self.lock:
             self.awaiting_candidate = None
             self._save()
-            rep = gate.run_gate(self.conn, self.incumbent, cand, self.split.heldout, self.split.unseen,
-                                self.gold, self.teacher_cost_avg, self.rules)
+            looks_used = self.gate_looks + 1
+            vintage = self.gate_looks
+            fresh = workload.split(self.cases, vintage)
+            legacy = workload.split(self.cases, 0).heldout
+            exam = workload.exam_cases(self.cases, (0, vintage) if vintage else (0,))
+            rep = gate.run_gate(self.conn, self.incumbent, cand, fresh.heldout, fresh.unseen,
+                                self.gold, self.teacher_cost_avg, self.rules,
+                                legacy_heldout=legacy, vintage=vintage, looks_used=looks_used)
             self.last_report = rep
             self.store.put("last_report", rep.to_dict())
+            mistake_ids = []
+            families = {}
+            training_rows = []
+            if job is not None:
+                used = [m for m in self.store.mistakes() if m.get("run_id") == job.run_id]
+                mistake_ids = [m["id"] for m in used]
+                for m in used:
+                    families[m.get("family") or "typed"] = families.get(m.get("family") or "typed", 0) + 1
+                    training_rows.append({"id": m["id"], "case_id": m.get("case_id"), "family": m.get("family"),
+                                          "question": m["question"], "fix_sql": m.get("fix_sql")})
+            self.store.add_registry(
+                decision=rep.decision, candidate=cand.name, incumbent=self.incumbent.name,
+                run_id=job.run_id if job else None, dataset_id=job.dataset_id if job else None,
+                vintage=vintage, legacy_vintage=0, looks_used=looks_used, alpha_used=rep.alpha_used,
+                mistake_ids=mistake_ids, families=families, training_rows=training_rows,
+                report={"reasons": rep.reasons, "heldout": {"n": rep.heldout.n, "gain": rep.heldout.gain,
+                                                            "p_value": rep.heldout.p_value},
+                        "legacy_heldout": None if rep.legacy_heldout is None else {
+                            "n": rep.legacy_heldout.n, "gain": rep.legacy_heldout.gain,
+                            "p_value": rep.legacy_heldout.p_value},
+                        "unseen": {"n": rep.unseen.n, "gain": rep.unseen.gain},
+                        "per_family": rep.per_family, "failure_summary": rep.failure_summary,
+                        "diagnostics": {"control_condition": rep.diagnostics.get("control_condition"),
+                                        "collapsed_families": rep.diagnostics.get("collapsed_families")}})
+            self.gate_looks = looks_used
+            self.store.put("gate_looks", self.gate_looks)
+            self.vintage = self.gate_looks
+            self._apply_vintage()
             self.store.event("gated", run_id=job.run_id if job else None, candidate=cand.name,
                              incumbent=self.incumbent.name, decision=rep.decision, reasons=rep.reasons,
                              heldout_incumbent=rep.heldout.incumbent_rate, heldout_candidate=rep.heldout.candidate_rate,
                              p_value=rep.heldout.p_value, b=rep.heldout.b, c=rep.heldout.c,
                              unseen_incumbent=rep.unseen.incumbent_rate, unseen_candidate=rep.unseen.candidate_rate,
                              cost_incumbent=rep.incumbent_cost_per_task, cost_candidate=rep.candidate_cost_per_task,
-                             per_family=rep.per_family)
+                             per_family=rep.per_family, vintage=vintage, looks_used=looks_used,
+                             alpha_used=rep.alpha_used, failure_summary=rep.failure_summary,
+                             exam_ids=[c.id for c in exam])
             if rep.decision == "promote":
                 self.previous, self.incumbent = self.incumbent, cand
                 self.generation += 1
@@ -306,6 +392,7 @@ class Molt:
         self.store.put("job", self.job.to_dict() if self.job else None)
         self.store.put("awaiting", self.awaiting_candidate.to_dict() if self.awaiting_candidate else None)
         self.store.put("generation", self.generation)
+        self.store.put("gate_looks", self.gate_looks)
         self._save_monitor()
 
     def _save_monitor(self) -> None:
@@ -353,4 +440,8 @@ class Molt:
                     "monitor": self.monitor.to_dict() if self.monitor else None,
                     "last_report": self.last_report.to_dict() if self.last_report else self.store.get("last_report"),
                     "heldout_cases": len(self.split.heldout), "unseen_cases": len(self.split.unseen),
-                    "train_cases": len(self.split.train), "time": time.time()}
+                    "train_cases": len(self.split.train), "time": time.time(),
+                    "replay_size": self.store.replay_count(), "gate_looks": self.gate_looks,
+                    "vintage": self.vintage, "legacy_heldout_cases": len(self.legacy_heldout),
+                    "alpha_budget": self.rules.look_alpha(), "max_looks": self.rules.max_looks,
+                    "registry_size": len(self.store.registry(500))}

@@ -97,12 +97,50 @@ function renderFamilyTable(families, incName, candName) {
     </table>`;
 }
 
+function renderFailureSplit(summary) {
+  if (!summary || !summary.heldout) return "";
+  const h = summary.heldout, u = summary.unseen || {};
+  return `<h3>Why questions failed</h3>
+    <p class="hint">Wrong rows means the SQL ran and returned a different answer. Execution failure means the SQL never ran, timed out, or returned nothing.</p>
+    <table class="gate-table">
+      <thead><tr><th>Split</th><th>Passed</th><th>Wrong rows</th><th>Execution failure</th></tr></thead>
+      <tbody>
+        <tr><td>Held-out</td><td>${h.ok ?? "–"}</td><td>${h.wrong_rows ?? "–"}</td><td>${h.execution_failure ?? "–"}</td></tr>
+        <tr><td>Never-trained</td><td>${u.ok ?? "–"}</td><td>${u.wrong_rows ?? "–"}</td><td>${u.execution_failure ?? "–"}</td></tr>
+      </tbody>
+    </table>`;
+}
+
+function renderDiagnostics(d) {
+  if (!d) return "";
+  const c = d.control_condition;
+  const control = c ? `<p class="${c.failed ? "note" : "hint"}">${esc(c.note)}</p>` : "";
+  const fams = (d.collapsed_families || []).map((f) =>
+    `<li><b>${esc(fmtFamily(f.family))}</b>: ${esc(f.pattern)}` +
+    (f.taught ? ` (${esc(f.taught)})` : "") +
+    ` · ${f.candidate_failures} failures, ${f.candidate_unique_wrong} distinct wrong answers` +
+    (f.candidate_top_share != null ? `, top share ${pct(f.candidate_top_share, 0)}` : "") +
+    `</li>`).join("");
+  return `<h3>Diagnostics</h3>${control}${fams ? `<ul class="gate-reasons">${fams}</ul>` : "<p class=\"hint\">No collapsed family on this report.</p>"}`;
+}
+
 function renderGate(r) {
   const h = r.heldout, u = r.unseen;
   const simNote = r.mode === "sim" ? `<p class="note">Simulated gate: stand-in models, not a result.</p>` : "";
+  const vintageNote = r.vintage != null
+    ? `<p class="hint">Exam vintage ${esc(r.vintage)} · look ${esc(r.looks_used ?? "–")} · per-retrain alpha ${r.alpha_used != null ? Number(r.alpha_used).toPrecision(3) : "–"}</p>`
+    : "";
+  const legacy = r.legacy_heldout;
+  const legacyRow = legacy ? `
+        <tr>
+          <td>Previous holdout vintage (${legacy.n})</td>
+          <td data-label="${esc(r.incumbent)}"><span>${pct(legacy.incumbent_rate,1)} <span class="meta">${ci(legacy.incumbent_ci)}</span></span></td>
+          <td data-label="${esc(r.candidate)}"><span>${pct(legacy.candidate_rate,1)} <span class="meta">${ci(legacy.candidate_ci)}</span></span></td>
+          <td data-label="Paired test">+${legacy.b} / −${legacy.c}, McNemar p = ${Number(legacy.p_value).toPrecision(3)}</td>
+        </tr>` : "";
   $("#gate").innerHTML = `
     <p class="decision ${r.decision}">${r.decision === "promote" ? "Switched to" : "Kept " + esc(r.incumbent) + " and rejected"} ${esc(r.candidate)}</p>
-    ${simNote}
+    ${simNote}${vintageNote}
     <table class="gate-table">
       <thead><tr><th>Metric</th><th>${esc(r.incumbent)}</th><th>${esc(r.candidate)}</th><th>Paired test</th></tr></thead>
       <tbody>
@@ -112,8 +150,9 @@ function renderGate(r) {
           <td data-label="${esc(r.candidate)}"><span>${pct(h.candidate_rate,1)} <span class="meta">${ci(h.candidate_ci)}</span></span></td>
           <td data-label="Paired test">+${h.b} / −${h.c}, McNemar p = ${Number(h.p_value).toPrecision(3)}</td>
         </tr>
+        ${legacyRow}
         <tr class="unseen-row">
-          <td>Never-trained families (${u.n}) <span class="tag unseen">regression guard</span></td>
+          <td>Never-trained families (${u.n}) <span class="tag unseen">control condition</span></td>
           <td data-label="${esc(r.incumbent)}">${pct(u.incumbent_rate,1)}</td>
           <td data-label="${esc(r.candidate)}">${pct(u.candidate_rate,1)}</td>
           <td data-label="Paired test">change ${(100*u.gain).toFixed(1)} pts</td>
@@ -126,8 +165,10 @@ function renderGate(r) {
         </tr>
       </tbody>
     </table>
-    <ul class="gate-reasons">${r.reasons.map((x) => `<li>${esc(cleanReason(x, r))}</li>`).join("")}</ul>
-    ${renderFamilyTable(r.per_family, r.incumbent, r.candidate)}`;
+    <ul class="gate-reasons">${(r.reasons || []).map((x) => `<li>${esc(cleanReason(x, r))}</li>`).join("")}</ul>
+    ${renderFailureSplit(r.failure_summary)}
+    ${renderFamilyTable(r.per_family, r.incumbent, r.candidate)}
+    ${renderDiagnostics(r.diagnostics)}`;
 }
 
 function card(title, a, role) {

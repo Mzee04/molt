@@ -10,7 +10,7 @@
 - AutoScientist is driven only through calls in Adaption's docs: `datasets.upload_file`, `datasets.get_status`, `autoscientist.create` with augmentation rows and an idempotency key derived from the batch, `get`, `cancel`, streaming `download`. A test runs the whole live path against a fake shaped like those calls.
 - Runs take hours, so nothing blocks: the server's ticker checks the run and gates the result when it lands. A failed run returns its mistakes and the next one waits for twice the batch.
 - Model SQL runs read-only behind three guards: a statement filter, SQLite's authorizer and a 2-second time limit. Provider errors become failed attempts, not crashes.
-- 67 tests, including the page script rendering real API responses.
+- 81 tests, including the page script rendering real API responses.
 
 ## Innovation
 
@@ -37,6 +37,8 @@
 | Exam-leak checks and augmentation arithmetic | `molt/dataset.py` |
 | AutoScientist calls | `molt/trainer.py` |
 | Gate rules and report | `molt/gate.py` |
+| Failure reasons, collapse diagnostics, control condition | `molt/diagnose.py` |
+| One-row check on training pairs | `molt/perturb.py` |
 | McNemar, Wilson, SPRT | `molt/stats.py` |
 | Live path test with SDK-shaped fakes | `tests/test_loop.py::test_live_path_waits_for_an_endpoint_then_gates` |
 | Real-run steps | `RUNBOOK.md` |
