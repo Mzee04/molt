@@ -6,9 +6,10 @@ const num = (x, d = 4) => (x == null ? "unknown" : Number(x).toFixed(d));
 const fmtP = (p) => {
   if (p == null || Number.isNaN(Number(p))) return "unknown";
   const x = Number(p);
-  if (x === 0) return "0";
-  if (x < 0.001) return x.toExponential(2);
-  return Number(x.toPrecision(4)).toString();
+  if (x <= 0) return "0";
+  if (x >= 1) return "1";
+  if (x >= 0.001) return String(Number(x.toFixed(4)));
+  return x.toFixed(5);
 };
 const when = (ts) => new Date(ts * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit"});
 const fmtFamily = (f) => String(f || "").replace(/_/g, " ");

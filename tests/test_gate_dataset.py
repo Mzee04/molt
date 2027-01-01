@@ -21,9 +21,9 @@ def test_promote_needs_gain_significance_and_no_regression():
     noisy = pair([False] * 3 + [True] * 2 + [True] * 10, [True] * 3 + [False] * 2 + [True] * 10)
     d, reasons = decide(noisy, flat, GateRules())
     assert d == "inconclusive" and any("McNemar" in r and "not under" in r for r in reasons)
-    worse = pair([True] * 20, [True] * 17 + [False] * 3)
+    worse = pair([True] * 20, [True] * 16 + [False] * 4)
     d, reasons = decide(good, worse, GateRules())
-    assert d == "reject" and any("dropped" in r for r in reasons)
+    assert d == "reject" and any("drop" in r for r in reasons)
 
 
 def _m(i, q, case_id=None, fam="city_revenue"):

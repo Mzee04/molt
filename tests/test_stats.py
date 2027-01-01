@@ -16,7 +16,7 @@ def test_mcnemar_exact_known_values():
 
 
 def test_format_p_is_readable():
-    assert format_p(2.0876568218419767e-05) == "2.09e-05"
+    assert format_p(2.0876568218419767e-05) == "0.00002"
     assert format_p(0.0625) == "0.0625"
     assert format_p(1.0) == "1"
     assert format_p(None) == "unknown"

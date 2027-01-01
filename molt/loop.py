@@ -18,7 +18,7 @@ from dataclasses import dataclass
 
 from . import agent, dataset, gate, perturb, verifier, workload
 from .models import SimUnsupported
-from .stats import SPRT
+from provegate.stats import SPRT
 from .trainer import Job
 
 
@@ -431,6 +431,8 @@ class Molt:
         mon.n = int(saved.get("n", 0))
         mon.failures = int(saved.get("failures", 0))
         mon.accepted_rounds = int(saved.get("accepted_rounds", 0))
+        if hasattr(mon, "_set_bounds"):
+            mon._set_bounds()
         self.monitor = mon
 
     # -------------------------------------------------------------- status

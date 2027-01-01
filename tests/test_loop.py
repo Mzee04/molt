@@ -4,7 +4,7 @@ from fakes import FakeAdaption, FakeHTTP
 from molt import factory, shopdb, traffic, workload
 from molt.loop import LoopConfig, Molt
 from molt.models import SIM_BASE_SKILL, AdaptionModel, OpenAICompatModel, SimModel, SimUnsupported
-from molt.stats import SPRT
+from provegate.stats import SPRT
 from molt.store import Store
 from molt.trainer import AdaptionTrainer
 
