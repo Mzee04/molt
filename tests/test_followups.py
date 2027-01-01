@@ -243,6 +243,8 @@ def test_same_wrong_answer_detects_inverted_policy_and_control_drop():
     unseen = pair([True] * 45, [True] * 40 + [False] * 5)
     control = diagnose.control_condition(unseen)
     assert control["failed"] and control["incumbent_pass"] == 45 and control["candidate_pass"] == 40
+    noise = diagnose.control_condition(pair([True] * 45, [True] * 42 + [False] * 3))
+    assert not noise["failed"]
     families = [
         {"family": "category_mom", "unseen": False, "n": 8, "incumbent_pass": 8, "candidate_pass": 0},
         {"family": "median_spend", "unseen": False, "n": 6, "incumbent_pass": 6, "candidate_pass": 0},

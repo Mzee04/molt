@@ -3,11 +3,11 @@ it never trained on.
 
 Molt still scores the SQL exam, costs, and the report the app already shows.
 The paired decision, errored-case handling, minimum family size, family floor,
-readable p-values, and never-trained check come from provegate 0.3.0.
+readable p-values, and never-trained check come from provegate 0.3.1.
 
-The dependency is pinned to provegate 0.3.0 on `main` at commit
-`d4e43cc5e18b7e1da442252e56caa0eec4cd15b1`.
-TODO: switch to the PyPI package `provegate>=0.3.0` once that release is published.
+The dependency is pinned to provegate 0.3.1 on `main` at commit
+`556fd9b2f50aa05dc7cc5454d07a10a1b89e8716`.
+TODO: switch to the PyPI package `provegate>=0.3.1` once that release is published.
 """
 
 from __future__ import annotations
@@ -17,7 +17,6 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 
 from provegate import check as provegate_check
-from provegate import check_vintages
 from provegate.gate import decide as provegate_decide
 from provegate.gate import pair as provegate_pair
 from provegate.types import CaseResult, FamilyStats, GateRules as ProveGateRules
@@ -26,7 +25,7 @@ from provegate.types import PairedStats
 from . import agent, diagnose, verifier, workload
 from .stats import format_p
 
-# Defaults match provegate 0.3.0 / Molt's original live gate.
+# Defaults match provegate 0.3.1 / Molt's original live gate.
 FAMILY_MAX_DROP = 0.20
 MIN_FAMILY_N = 5
 MAX_ERROR_RATE = 0.05
@@ -193,10 +192,11 @@ def score(conn, model, cases, gold_cache) -> tuple[list[bool], list[float | None
 
 
 def _cases_from_rows(irows: list[dict], crows: list[dict], *, split: str) -> list[CaseResult]:
-    """Build provegate cases. Only API / inference errors are marked errored.
+    """Build provegate cases. Only infrastructure / API errors are marked errored.
 
-    Reasons such as sql_error stay scored failures. Passing those reasons
-    through would make provegate treat a bad query as an infrastructure error.
+    SQL that never ran (`sql_error`, `timeout`, `no_sql`, `unsafe`) stays a
+    scored failure. Provegate 0.3.1 uses the same rule, and the explicit
+    errored flags keep that mapping even if a later parser reads the reasons.
     """
     out = []
     for a, b in zip(irows, crows):
@@ -206,6 +206,8 @@ def _cases_from_rows(irows: list[dict], crows: list[dict], *, split: str) -> lis
             current_passed=bool(a["passed"]) and not a.get("errored"),
             candidate_passed=bool(b["passed"]) and not b.get("errored"),
             split=split,
+            current_reason=a.get("reason"),
+            candidate_reason=b.get("reason"),
             current_errored=bool(a.get("errored")),
             candidate_errored=bool(b.get("errored")),
             current_answer=a.get("sql"),
@@ -336,7 +338,9 @@ def decide(held: Paired, unseen: Paired, rules: GateRules, *,
         n_cases=n_attempted or (held.n + unseen.n + n_errored),
         n_errored=n_errored,
     )
-    if legacy is not None and legacy.n and legacy is not held:
+    # An error refusal is inconclusive. A later vintage drop must not turn
+    # that refusal into a REJECT.
+    if label != "INCONCLUSIVE" and legacy is not None and legacy.n and legacy is not held:
         if legacy.gain < -rules.vintage_margin:
             label = "REJECT"
             reasons.append(
@@ -348,18 +352,70 @@ def decide(held: Paired, unseen: Paired, rules: GateRules, *,
                 f"previous holdout vintage changed {legacy.gain:+.1%}, within the "
                 f"{rules.vintage_margin:.0%} limit"
             )
+    elif label == "INCONCLUSIVE" and legacy is not None and legacy.n and legacy is not held:
+        reasons.append(
+            f"previous holdout vintage changed {legacy.gain:+.1%}; "
+            "the fresh exam was already inconclusive, so that drop does not reject"
+        )
     mapped = {"PROMOTE": "promote", "REJECT": "reject", "INCONCLUSIVE": "inconclusive"}
     return mapped.get(label, str(label).lower()), reasons
 
 
-def _errors_from_decision(decision, rules: GateRules, n_attempted: int) -> dict:
-    n_errored = int(getattr(decision, "n_errored", 0) or 0)
+def _unique_error_counts(*row_pairs: tuple[list[dict], list[dict]]) -> tuple[int, int]:
+    """Count each scored row once, even when a later look reuses the unseen split."""
+    n_errored = 0
+    n_attempted = 0
+    for irows, crows in row_pairs:
+        for a, b in zip(irows, crows):
+            n_attempted += 1
+            if a.get("errored") or b.get("errored"):
+                n_errored += 1
+    return n_errored, n_attempted
+
+
+def _errors_from_counts(n_errored: int, n_attempted: int, rules: GateRules) -> dict:
     return {
         "n_errored": n_errored,
         "n_attempted": n_attempted,
         "error_rate": (n_errored / n_attempted) if n_attempted else 0.0,
         "max_error_rate": rules.max_error_rate,
     }
+
+
+def _combine_dual(fresh, vintage) -> tuple[str, list[str]]:
+    """Same combination rule as provegate.check_vintages, with both reason lists kept."""
+    reasons = [
+        f"fresh exam {fresh.exam_id or 'fresh'}: {fresh.decision} "
+        f"({fresh.heldout.candidate_pass}/{fresh.heldout.n} vs "
+        f"{fresh.heldout.current_pass}/{fresh.heldout.n})",
+        f"second-vintage holdout {vintage.exam_id or 'vintage'}: {vintage.decision} "
+        f"({vintage.heldout.candidate_pass}/{vintage.heldout.n} vs "
+        f"{vintage.heldout.current_pass}/{vintage.heldout.n})",
+    ]
+    if fresh.decision == "PROMOTE" and vintage.decision == "REJECT":
+        label = "REJECT"
+        reasons.append(
+            "fresh exam promoted the candidate but the second-vintage holdout "
+            "rejected it, which is overfit to the rotation"
+        )
+    elif fresh.decision == "REJECT" or vintage.decision == "REJECT":
+        label = "REJECT"
+        reasons.append("at least one holdout rejected the candidate")
+    elif fresh.decision == "PROMOTE" and vintage.decision != "REJECT":
+        label = "PROMOTE"
+        reasons.append(
+            "fresh exam promoted the candidate and the second-vintage holdout "
+            f"did not reject it ({vintage.decision})"
+        )
+    else:
+        label = "INCONCLUSIVE"
+        reasons.append(
+            f"fresh exam was {fresh.decision} and the second-vintage "
+            f"holdout was {vintage.decision}"
+        )
+    reasons.extend(fresh.reasons)
+    reasons.extend(vintage.reasons)
+    return label, reasons
 
 
 def run_gate(conn, incumbent, candidate, heldout, unseen, gold_cache, teacher_cost: float | None,
@@ -387,27 +443,27 @@ def run_gate(conn, incumbent, candidate, heldout, unseen, gold_cache, teacher_co
     if not same_legacy:
         _, _, legacy_irows = score(conn, incumbent, legacy_heldout, gold_cache)
         _, _, legacy_crows = score(conn, candidate, legacy_heldout, gold_cache)
-        # Vintage cases reuse the same never-trained families; check() needs
-        # held-out plus unseen. Score unseen once and reuse those rows.
-        legacy_cases_pg = (
-            _cases_from_rows(legacy_irows, legacy_crows, split="heldout")
-            + _cases_from_rows(iunseen, cunseen, split="unseen")
-        )
-        dual = check_vintages(
+        # Never-trained rows belong to the fresh exam only. Putting them on
+        # the vintage exam as well would count the same errors twice.
+        legacy_cases_pg = _cases_from_rows(legacy_irows, legacy_crows, split="heldout")
+        decision = provegate_check(
             fresh_cases,
-            legacy_cases_pg,
             rules=pg_rules,
             never_trained_families=never_trained,
             current_name=incumbent.name,
             candidate_name=candidate.name,
             attempt=looks_used,
             exam_id=f"vintage-{vintage}",
-            vintage_id="vintage-0",
         )
-        decision = dual.fresh
-        label = dual.decision
-        reasons = list(dual.reasons) + list(dual.fresh.reasons)
-        legacy_decision = dual.vintage
+        legacy_decision = provegate_check(
+            legacy_cases_pg,
+            rules=pg_rules,
+            current_name=incumbent.name,
+            candidate_name=candidate.name,
+            attempt=looks_used,
+            exam_id="vintage-0",
+        )
+        label, reasons = _combine_dual(decision, legacy_decision)
     else:
         decision = provegate_check(
             fresh_cases,
@@ -442,12 +498,25 @@ def run_gate(conn, incumbent, candidate, heldout, unseen, gold_cache, teacher_co
                 row["split"] = "legacy"
                 per_family.append(row)
 
-    n_attempted = len(heldout) + len(unseen) + (0 if same_legacy else len(legacy_heldout))
-    errors = _errors_from_decision(decision, rules, n_attempted)
+    row_pairs = [(irows, crows), (iunseen, cunseen)]
     if not same_legacy:
-        errors["n_errored"] += int(legacy_decision.n_errored)
-        errors["n_attempted"] = n_attempted
-        errors["error_rate"] = errors["n_errored"] / n_attempted if n_attempted else 0.0
+        row_pairs.append((legacy_irows, legacy_crows))
+    n_errored, n_attempted = _unique_error_counts(*row_pairs)
+    errors = _errors_from_counts(n_errored, n_attempted, rules)
+    exam_refused = any(
+        "will not decide" in r
+        for r in (list(decision.reasons) + (list(legacy_decision.reasons) if legacy_decision else []))
+    )
+    if errors["error_rate"] > rules.max_error_rate or exam_refused:
+        label = "INCONCLUSIVE"
+        refusal = (
+            f"errored share {n_errored}/{n_attempted} is above the "
+            f"{rules.max_error_rate:.0%} limit, so the gate will not decide"
+            if errors["error_rate"] > rules.max_error_rate
+            else "an exam refused to decide because too many cases errored"
+        )
+        if refusal not in reasons:
+            reasons.append(refusal)
 
     diagnostics = diagnose.diagnose_report(
         [r for r in per_case if r["split"] != "legacy"],

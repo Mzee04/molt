@@ -2,10 +2,10 @@
 
 The gate itself stays a comparator: it promotes or rejects from paired
 outcomes. These helpers explain a rejection after the fact. They split
-failures into wrong rows versus SQL that never ran, flag a drop on the
-never-trained families as a failed control condition, and ask whether a
-collapsed family is returning the same wrong answer every time (an inverted
-policy) or scattering errors (forgetting).
+failures into wrong rows versus SQL that never ran, flag a never-trained
+drop past the gate's noise-aware limit as a failed control condition, and
+ask whether a collapsed family is returning the same wrong answer every
+time (an inverted policy) or scattering errors (forgetting).
 """
 
 from __future__ import annotations
@@ -140,10 +140,20 @@ def same_wrong_answer(per_case: list[dict], family: str) -> dict:
     }
 
 
+# Match provegate 0.3.1: a never-trained drop must pass both the 5% policy
+# and a 3-case noise allowance. On 45 cases, 3/45 is noise and 5/45 fails.
+CONTROL_UNSEEN_MARGIN = 0.05
+CONTROL_NOISE_CASES = 3
+
+
 def control_condition(unseen) -> dict:
-    """Never-trained families are the control: any drop is a failure signal."""
-    drop = -unseen.gain if unseen.gain < 0 else 0.0
-    failed = unseen.candidate_pass < unseen.incumbent_pass
+    """Never-trained families are the control, using the same limit as the gate."""
+    n = unseen.n or 0
+    drop_cases = max(0, unseen.incumbent_pass - unseen.candidate_pass)
+    drop = (drop_cases / n) if n else 0.0
+    noise = (CONTROL_NOISE_CASES / n) if n else 0.0
+    limit = max(CONTROL_UNSEEN_MARGIN, noise)
+    failed = drop > limit
     return {
         "name": "never_trained_families",
         "n": unseen.n,

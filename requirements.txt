@@ -2,6 +2,6 @@ fastapi>=0.110
 uvicorn>=0.27
 httpx>=0.27
 pydantic>=2
-# Pinned to provegate 0.3.0 on main (merge commit of PR #4).
-# TODO: switch to PyPI `provegate>=0.3.0` once that release is published.
-provegate @ git+https://github.com/Mzee04/provegate.git@d4e43cc5e18b7e1da442252e56caa0eec4cd15b1
+# Pinned to provegate 0.3.1 on main (merge commit of PR #5).
+# TODO: switch to PyPI `provegate>=0.3.1` once that release is published.
+provegate @ git+https://github.com/Mzee04/provegate.git@556fd9b2f50aa05dc7cc5454d07a10a1b89e8716
