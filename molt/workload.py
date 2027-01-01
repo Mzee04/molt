@@ -234,6 +234,15 @@ def split(cases: list[Case], vintage: int = 0) -> Split:
     return Split(train, heldout, unseen)
 
 
+def used_vintages(vintage: int = 0) -> tuple[int, ...]:
+    """Every holdout vintage from the original exam through the current one.
+
+    A later retrain draws a fresh held-out set. Earlier vintages stay exam
+    questions: they must not return to traffic or training after the next look.
+    """
+    return tuple(range(max(0, int(vintage)) + 1))
+
+
 def exam_cases(cases: list[Case], vintages: list[int] | tuple[int, ...] = (0,)) -> list[Case]:
     """Held-out cases from every listed vintage, plus the never-trained families."""
     seen: set[str] = set()
@@ -256,7 +265,7 @@ def serving_split(cases: list[Case], vintage: int = 0) -> Split:
     A later retrain draws a fresh held-out set. Those questions, and the original
     held-out set kept as a second vintage, must stay out of training.
     """
-    vintages = (0,) if vintage == 0 else (0, vintage)
+    vintages = used_vintages(vintage)
     exam_ids = {c.id for c in exam_cases(cases, vintages)}
     train = [c for c in cases if c.id not in exam_ids and c.family not in UNSEEN_FAMILIES]
     current = split(cases, vintage)
