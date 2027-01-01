@@ -10,7 +10,9 @@ serve ──► check ──► keep mistakes ──► train (AutoScientist) �
   └──────────────────────────── roll back if live failures climb ◄───────────────────┘
 ```
 
-Built for the Zyrelyx Global AI Hackathon (December 2026). All code was written during the event window.
+Built for the Zyrelyx Global AI Hackathon (December 2026). The hackathon submission is commit [`8acc37c`](https://github.com/Mzee04/molt/tree/zyrelyx-submission) (tag `zyrelyx-submission`), and all of its code was written during the event window.
+
+> **Post-event updates (1 January 2027):** after the deadline, two follow-up changes were merged on `main` based on reader feedback: [#1](https://github.com/Mzee04/molt/pull/1) (failure reasons, one-row data check, replay-mix preview, alpha budget and registry, per-family floor, collapse diagnostics) and [#2](https://github.com/Mzee04/molt/pull/2) (keep every prior holdout vintage out of training). They are not part of the judged submission. To review the submission as it was, use the [`zyrelyx-submission`](https://github.com/Mzee04/molt/tree/zyrelyx-submission) tag.
 
 ## What is live and what is not
 
