@@ -2,10 +2,10 @@
 
 The gate itself stays a comparator: it promotes or rejects from paired
 outcomes. These helpers explain a rejection after the fact. They split
-failures into wrong rows versus SQL that never ran, flag a drop on the
-never-trained families as a failed control condition, and ask whether a
-collapsed family is returning the same wrong answer every time (an inverted
-policy) or scattering errors (forgetting).
+failures into wrong rows versus SQL that never ran, flag a never-trained
+drop past the gate's noise-aware limit as a failed control condition, and
+ask whether a collapsed family is returning the same wrong answer every
+time (an inverted policy) or scattering errors (forgetting).
 """
 
 from __future__ import annotations
@@ -14,8 +14,9 @@ from collections import Counter
 
 WRONG_ROW_REASONS = frozenset({"wrong_result", "mismatch"})
 EXECUTION_REASONS = frozenset({
-    "no_sql", "unsafe", "sql_error", "timeout", "empty", "model_error",
+    "no_sql", "unsafe", "sql_error", "timeout", "empty",
 })
+ERROR_REASONS = frozenset({"model_error", "errored"})
 
 # A family is treated as collapsed when the candidate keeps at most this
 # share of the incumbent's right answers, and the incumbent had several.
@@ -26,9 +27,11 @@ SAME_ANSWER_SHARE = 0.8
 
 
 def failure_kind(reason: str | None, passed: bool = False) -> str:
-    """ok | wrong_rows | execution_failure."""
+    """ok | wrong_rows | execution_failure | errored."""
     if passed or reason == "ok":
         return "ok"
+    if reason in ERROR_REASONS:
+        return "errored"
     if reason in WRONG_ROW_REASONS:
         return "wrong_rows"
     return "execution_failure"
@@ -51,7 +54,7 @@ def _answer_key(row: dict, side: str) -> str:
 
 def failure_summary(per_case: list[dict], *, side: str = "candidate") -> dict:
     """Count why `side` failed, overall and per family."""
-    totals = {"ok": 0, "wrong_rows": 0, "execution_failure": 0}
+    totals = {"ok": 0, "wrong_rows": 0, "execution_failure": 0, "errored": 0}
     by_family: dict[str, dict] = {}
     by_reason: Counter = Counter()
     for row in per_case:
@@ -61,7 +64,8 @@ def failure_summary(per_case: list[dict], *, side: str = "candidate") -> dict:
         if kind != "ok":
             by_reason[reason] += 1
         fam = row.get("family") or "unknown"
-        slot = by_family.setdefault(fam, {"n": 0, "ok": 0, "wrong_rows": 0, "execution_failure": 0, "reasons": {}})
+        slot = by_family.setdefault(
+            fam, {"n": 0, "ok": 0, "wrong_rows": 0, "execution_failure": 0, "errored": 0, "reasons": {}})
         slot["n"] += 1
         slot[kind] = slot.get(kind, 0) + 1
         if kind != "ok":
@@ -72,6 +76,7 @@ def failure_summary(per_case: list[dict], *, side: str = "candidate") -> dict:
         "ok": totals["ok"],
         "wrong_rows": totals["wrong_rows"],
         "execution_failure": totals["execution_failure"],
+        "errored": totals["errored"],
         "reasons": dict(by_reason),
         "by_family": by_family,
     }
@@ -135,10 +140,20 @@ def same_wrong_answer(per_case: list[dict], family: str) -> dict:
     }
 
 
+# Match provegate 0.3.1: a never-trained drop must pass both the 5% policy
+# and a 3-case noise allowance. On 45 cases, 3/45 is noise and 5/45 fails.
+CONTROL_UNSEEN_MARGIN = 0.05
+CONTROL_NOISE_CASES = 3
+
+
 def control_condition(unseen) -> dict:
-    """Never-trained families are the control: any drop is a failure signal."""
-    drop = -unseen.gain if unseen.gain < 0 else 0.0
-    failed = unseen.candidate_pass < unseen.incumbent_pass
+    """Never-trained families are the control, using the same limit as the gate."""
+    n = unseen.n or 0
+    drop_cases = max(0, unseen.incumbent_pass - unseen.candidate_pass)
+    drop = (drop_cases / n) if n else 0.0
+    noise = (CONTROL_NOISE_CASES / n) if n else 0.0
+    limit = max(CONTROL_UNSEEN_MARGIN, noise)
+    failed = drop > limit
     return {
         "name": "never_trained_families",
         "n": unseen.n,

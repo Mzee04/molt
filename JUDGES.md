@@ -1,6 +1,6 @@
 # Molt: for judges
 
-**Two minutes:** open the app. The banner says which mode it is in. In simulated mode, press **Send 100 requests** three times and watch the tiles: the training batch fills, a run starts, the gate decides, and the share of requests sent to the big model drops after a switch. Then open the **Recorded runs** list and load the live recording, which lists its Adaption AutoScientist run and dataset ids. In that live recording the gate rejected the trained model: it passed 25 of 94 held-out questions, against 57 of 94 for the current model, so the current model stayed. See "The live run" in [README.md](README.md).
+**Two minutes:** open the app. The banner says which mode it is in. In simulated mode, press **Send 100 requests** three times and watch the tiles: the training batch fills, a run starts, the gate decides, and the share of requests sent to the big model drops after a switch. Then open the **Recorded runs** list and load the live recording, which lists its Adaption AutoScientist run and dataset ids. In that live recording the gate rejected the trained candidate: it passed 25 of 94 held-out questions, against 57 of 94 for the current production model `gemma-4-26b-a4b-it`, so the current model stayed. That comparison shows the candidate was worse on this exam. It does not show which AutoScientist base was trained, and the recording does not store that id. See "The live run" in [README.md](README.md).
 
 **Try to break it:** pick or type a question. The first model answers, Molt runs the SQL against the database, and you see both models' queries, rows, tokens and cost. A built-in question that fails, with a checked fix, joins the next training batch on screen. A typed question has no gold answer, so its mistake is kept for review but not trained on: anyone can type into a public demo. Exam questions (the chips under the box) are answered but never kept, which is how the gate stays honest.
 
@@ -10,7 +10,7 @@
 - AutoScientist is driven only through calls in Adaption's docs: `datasets.upload_file`, `datasets.get_status`, `autoscientist.create` with augmentation rows and an idempotency key derived from the batch, `get`, `cancel`, streaming `download`. A test runs the whole live path against a fake shaped like those calls.
 - Runs take hours, so nothing blocks: the server's ticker checks the run and gates the result when it lands. A failed run returns its mistakes and the next one waits for twice the batch.
 - Model SQL runs read-only behind three guards: a statement filter, SQLite's authorizer and a 2-second time limit. Provider errors become failed attempts, not crashes.
-- 81 tests, including the page script rendering real API responses.
+- 94 tests, including the page script rendering real API responses.
 
 ## Innovation
 
@@ -26,7 +26,7 @@
 
 ## Execution and demo
 
-- Simulated mode is labelled on every screen it touches, and a simulated recording says so in its name, label and tag. The hackathon rules disqualify made-up results, and Molt is built so that it cannot pass one off as real.
+- Simulated mode is labelled on every screen it touches, and a simulated recording says so in its name, label and tag. Real numbers come only from a live recording that lists its AutoScientist run and dataset ids.
 
 ## Where to look
 
@@ -39,6 +39,6 @@
 | Gate rules and report | `molt/gate.py` |
 | Failure reasons, collapse diagnostics, control condition | `molt/diagnose.py` |
 | One-row check on training pairs | `molt/perturb.py` |
-| McNemar, Wilson, SPRT | `molt/stats.py` |
+| McNemar, Wilson, SPRT | provegate 0.3.1, re-exported by `molt/stats.py` |
 | Live path test with SDK-shaped fakes | `tests/test_loop.py::test_live_path_waits_for_an_endpoint_then_gates` |
 | Real-run steps | `RUNBOOK.md` |

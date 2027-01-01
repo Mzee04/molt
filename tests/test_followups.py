@@ -13,8 +13,10 @@ def test_failure_kind_splits_wrong_rows_from_execution():
     assert diagnose.failure_kind("ok", True) == "ok"
     assert diagnose.failure_kind("wrong_result") == "wrong_rows"
     assert diagnose.failure_kind("mismatch") == "wrong_rows"
-    for reason in ("no_sql", "unsafe", "sql_error", "timeout", "empty", "model_error"):
+    for reason in ("no_sql", "unsafe", "sql_error", "timeout", "empty"):
         assert diagnose.failure_kind(reason) == "execution_failure"
+    assert diagnose.failure_kind("model_error") == "errored"
+    assert diagnose.failure_kind("errored") == "errored"
 
 
 def test_gate_logs_why_each_question_failed():
@@ -48,7 +50,7 @@ def test_gate_logs_why_each_question_failed():
     assert all(r["candidate_reason"] == "sql_error" for r in mom)
     summary = d["failure_summary"]["heldout"]
     assert summary["execution_failure"] >= len(mom)
-    assert summary["wrong_rows"] + summary["execution_failure"] + summary["ok"] == summary["n"]
+    assert summary["wrong_rows"] + summary["execution_failure"] + summary["errored"] + summary["ok"] == summary["n"]
     fam = next(f for f in d["per_family"] if f["family"] == "category_mom" and not f["unseen"])
     assert fam["candidate_execution_failure"] == len(mom)
 
@@ -165,7 +167,7 @@ def test_look_alpha_is_a_quarter_for_four_tries():
     assert held.b == 27 and held.c == 13
     flat = pair([True] * 10, [True] * 10)
     d, reasons = decide(held, flat, GateRules())
-    assert d == "reject" and any("per-retrain" in r or "not under" in r for r in reasons)
+    assert d == "inconclusive" and any("per-retrain" in r or "not under" in r for r in reasons)
 
 
 def test_family_floor_rejects_a_collapsed_family_even_when_mcnemar_passes():
@@ -241,6 +243,8 @@ def test_same_wrong_answer_detects_inverted_policy_and_control_drop():
     unseen = pair([True] * 45, [True] * 40 + [False] * 5)
     control = diagnose.control_condition(unseen)
     assert control["failed"] and control["incumbent_pass"] == 45 and control["candidate_pass"] == 40
+    noise = diagnose.control_condition(pair([True] * 45, [True] * 42 + [False] * 3))
+    assert not noise["failed"]
     families = [
         {"family": "category_mom", "unseen": False, "n": 8, "incumbent_pass": 8, "candidate_pass": 0},
         {"family": "median_spend", "unseen": False, "n": 6, "incumbent_pass": 6, "candidate_pass": 0},

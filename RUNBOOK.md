@@ -78,7 +78,7 @@ export MOLT_CANDIDATE_API_KEY=...          # only if your endpoint needs one
 python -m molt attach --base-url http://<host>:8000/v1 --model molt --price-in <price> --price-out <price>
 ```
 
-Both models answer the whole exam. You get the held-out pass rates with 95% intervals, McNemar's p-value at the per-retrain alpha (`0.05 / 4`), the never-trained families check, the per-family floor, cost per request, and promote or reject. The report also splits failures into wrong rows versus SQL that never ran.
+Both models answer the whole exam. You get the held-out pass rates with 95% intervals, McNemar's p-value at the per-retrain alpha (`0.05 / 4`) in readable form, the never-trained families check, the per-family floor (20 points, families of at least 5 cases), cost per request, and promote, reject, or inconclusive. API or inference errors are left out of the score; if more than 5% of cases error, the gate refuses to promote or reject. The report also splits failures into wrong rows, SQL that never ran, and errors. After the run finishes, `job.model` is the AutoScientist base; score that untrained base on the same exam before claiming what training did.
 
 ```bash
 python -m molt registry         # the candidate, run id, and training rows for this look

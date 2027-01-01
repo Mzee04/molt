@@ -2,7 +2,7 @@ import random
 
 import pytest
 
-from molt.stats import SPRT, binom_two_sided, mcnemar_exact, wilson
+from molt.stats import SPRT, binom_two_sided, format_p, mcnemar_exact, wilson
 
 
 def test_mcnemar_exact_known_values():
@@ -13,6 +13,13 @@ def test_mcnemar_exact_known_values():
     assert mcnemar_exact(5, 5) == 1.0
     assert binom_two_sided(0, 5) == pytest.approx(0.0625)
     assert mcnemar_exact(12, 0) == pytest.approx(2 / 4096)
+
+
+def test_format_p_is_readable():
+    assert format_p(2.0876568218419767e-05) == "0.00002"
+    assert format_p(0.0625) == "0.0625"
+    assert format_p(1.0) == "1"
+    assert format_p(None) == "unknown"
 
 
 def test_wilson_known_values():

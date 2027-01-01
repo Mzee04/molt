@@ -3,6 +3,14 @@ const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const pct = (x, d = 0) => (x == null ? "–" : (100 * x).toFixed(d) + "%");
 const num = (x, d = 4) => (x == null ? "unknown" : Number(x).toFixed(d));
+const fmtP = (p) => {
+  if (p == null || Number.isNaN(Number(p))) return "unknown";
+  const x = Number(p);
+  if (x <= 0) return "0";
+  if (x >= 1) return "1";
+  if (x >= 0.001) return String(Number(x.toFixed(4)));
+  return x.toFixed(5);
+};
 const when = (ts) => new Date(ts * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit"});
 const fmtFamily = (f) => String(f || "").replace(/_/g, " ");
 let MODE = null, TRAFFIC = [], busy = false;
@@ -17,7 +25,7 @@ async function api(path, opts) {
 
 const SOURCE = {gold: "gold query", teacher_agreement: "big model's answer", runs_only: "runs only"};
 const REASON = {ok: "passed", no_sql: "no SQL in the reply", unsafe: "unsafe SQL refused", sql_error: "SQL error",
-  timeout: "timed out", empty: "returned nothing", wrong_result: "wrong rows", mismatch: "disagrees with the big model", model_error: "model call failed"};
+  timeout: "timed out", empty: "returned nothing", wrong_result: "wrong rows", mismatch: "disagrees with the big model", model_error: "model call failed", errored: "errored"};
 
 function setLoop(step) {
   document.querySelectorAll("#loop li").forEach((li) => li.classList.toggle("on", li.dataset.step === step));
@@ -101,12 +109,12 @@ function renderFailureSplit(summary) {
   if (!summary || !summary.heldout) return "";
   const h = summary.heldout, u = summary.unseen || {};
   return `<h3>Why questions failed</h3>
-    <p class="hint">Wrong rows means the SQL ran and returned a different answer. Execution failure means the SQL never ran, timed out, or returned nothing.</p>
+    <p class="hint">Wrong rows means the SQL ran and returned a different answer. Execution failure means the SQL never ran, timed out, or returned nothing. Errored means the API or inference call failed; those cases are left out of the score.</p>
     <table class="gate-table">
-      <thead><tr><th>Split</th><th>Passed</th><th>Wrong rows</th><th>Execution failure</th></tr></thead>
+      <thead><tr><th>Split</th><th>Passed</th><th>Wrong rows</th><th>Execution failure</th><th>Errored</th></tr></thead>
       <tbody>
-        <tr><td>Held-out</td><td>${h.ok ?? "–"}</td><td>${h.wrong_rows ?? "–"}</td><td>${h.execution_failure ?? "–"}</td></tr>
-        <tr><td>Never-trained</td><td>${u.ok ?? "–"}</td><td>${u.wrong_rows ?? "–"}</td><td>${u.execution_failure ?? "–"}</td></tr>
+        <tr><td>Held-out</td><td>${h.ok ?? "–"}</td><td>${h.wrong_rows ?? "–"}</td><td>${h.execution_failure ?? "–"}</td><td>${h.errored ?? "–"}</td></tr>
+        <tr><td>Never-trained</td><td>${u.ok ?? "–"}</td><td>${u.wrong_rows ?? "–"}</td><td>${u.execution_failure ?? "–"}</td><td>${u.errored ?? "–"}</td></tr>
       </tbody>
     </table>`;
 }
@@ -136,10 +144,10 @@ function renderGate(r) {
           <td>Previous holdout vintage (${legacy.n})</td>
           <td data-label="${esc(r.incumbent)}"><span>${pct(legacy.incumbent_rate,1)} <span class="meta">${ci(legacy.incumbent_ci)}</span></span></td>
           <td data-label="${esc(r.candidate)}"><span>${pct(legacy.candidate_rate,1)} <span class="meta">${ci(legacy.candidate_ci)}</span></span></td>
-          <td data-label="Paired test">+${legacy.b} / −${legacy.c}, McNemar p = ${Number(legacy.p_value).toPrecision(3)}</td>
+          <td data-label="Paired test">+${legacy.b} / −${legacy.c}, McNemar p = ${esc(legacy.p_display || fmtP(legacy.p_value))}</td>
         </tr>` : "";
   $("#gate").innerHTML = `
-    <p class="decision ${r.decision}">${r.decision === "promote" ? "Switched to" : "Kept " + esc(r.incumbent) + " and rejected"} ${esc(r.candidate)}</p>
+    <p class="decision ${r.decision}">${r.decision === "promote" ? "Switched to" : (r.decision === "inconclusive" ? "Kept " + esc(r.incumbent) + "; no promote or reject for" : "Kept " + esc(r.incumbent) + " and rejected")} ${esc(r.candidate)}</p>
     ${simNote}${vintageNote}
     <table class="gate-table">
       <thead><tr><th>Metric</th><th>${esc(r.incumbent)}</th><th>${esc(r.candidate)}</th><th>Paired test</th></tr></thead>
@@ -148,7 +156,7 @@ function renderGate(r) {
           <td>Held-out cases (${h.n}, never trained on)</td>
           <td data-label="${esc(r.incumbent)}"><span>${pct(h.incumbent_rate,1)} <span class="meta">${ci(h.incumbent_ci)}</span></span></td>
           <td data-label="${esc(r.candidate)}"><span>${pct(h.candidate_rate,1)} <span class="meta">${ci(h.candidate_ci)}</span></span></td>
-          <td data-label="Paired test">+${h.b} / −${h.c}, McNemar p = ${Number(h.p_value).toPrecision(3)}</td>
+          <td data-label="Paired test">+${h.b} / −${h.c}, McNemar p = ${esc(h.p_display || fmtP(h.p_value))}</td>
         </tr>
         ${legacyRow}
         <tr class="unseen-row">
@@ -218,9 +226,10 @@ function describeEvent(e) {
     case "training_ended": return `Run ${e.run_id} ended ${e.status}${e.error ? ": " + e.error : ""}. ${e.mistakes_returned} mistakes went back to the queue.`;
     case "training_failed_to_start": return `Training could not start: ${e.error}` + (e.retry_after_s ? ` (backing off ${e.retry_after_s}s)` : "");
     case "awaiting_endpoint": return `Run ${e.run_id} finished. Waiting for the trained checkpoint to be served so the gate can test it.`;
-    case "gated": return `Gate: ${e.candidate} ${pct(e.heldout_candidate,1)} vs ${e.incumbent} ${pct(e.heldout_incumbent,1)} on held-out cases (p = ${Number(e.p_value).toPrecision(2)}). ${e.decision === "promote" ? "Passed." : "Failed."}`;
+    case "gated": return `Gate: ${e.candidate} ${pct(e.heldout_candidate,1)} vs ${e.incumbent} ${pct(e.heldout_incumbent,1)} on held-out cases (p = ${e.p_display || fmtP(e.p_value)}). ${e.decision === "promote" ? "Passed." : (e.decision === "inconclusive" ? "Inconclusive." : "Failed.")}`;
     case "promoted": return `Switched to ${e.model}. Watching its live failure rate.`;
     case "rejected": return `Rejected ${e.model}; ${e.kept} stays.`;
+    case "inconclusive": return `No promote or reject for ${e.model}; ${e.kept} stays.`;
     case "rolled_back": return `Rolled back ${e.model} to ${e.back_to}: live failures ran above what the gate allowed.`;
     case "baseline": return `Baseline measured.`;
     case "restored": return `Restored ${e.incumbent} after a restart.`;

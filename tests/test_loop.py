@@ -4,7 +4,7 @@ from fakes import FakeAdaption, FakeHTTP
 from molt import factory, shopdb, traffic, workload
 from molt.loop import LoopConfig, Molt
 from molt.models import SIM_BASE_SKILL, AdaptionModel, OpenAICompatModel, SimModel, SimUnsupported
-from molt.stats import SPRT
+from provegate.stats import SPRT
 from molt.store import Store
 from molt.trainer import AdaptionTrainer
 
@@ -27,7 +27,7 @@ def test_full_loop_in_sim_mode():
     k = kinds(m)
     assert k[0] == "started" and "training_started" in k and "gated" in k
     assert k.index("training_started") < k.index("gated")
-    assert any(x in k for x in ("promoted", "rejected"))
+    assert any(x in k for x in ("promoted", "rejected", "inconclusive"))
     st = m.status()
     assert st["stats"]["tasks"] == 300 and st["last_report"]["mode"] == "sim"
 
