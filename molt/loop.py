@@ -85,15 +85,14 @@ class Molt:
     def _apply_vintage(self) -> None:
         """Serve traffic that is not on vintage 0 or the current held-out vintage."""
         self.split = workload.serving_split(self.cases, self.vintage)
-        vintages = (0, self.vintage) if self.vintage else (0,)
+        vintages = workload.used_vintages(self.vintage)
         exam = workload.exam_cases(self.cases, vintages)
         self._exam_ids = {c.id for c in exam}
         self._heldout_ids = {c.id for c in self.split.heldout}
         self.legacy_heldout = workload.split(self.cases, 0).heldout
 
     def _exam_for_training(self):
-        vintages = (0, self.vintage) if self.vintage else (0,)
-        return workload.exam_cases(self.cases, vintages)
+        return workload.exam_cases(self.cases, workload.used_vintages(self.vintage))
 
     def _build_batch(self, mistakes: list[dict]) -> dataset.Batch:
         replay = self.store.replay() if self.config.mix_replay else None
@@ -331,7 +330,7 @@ class Molt:
             vintage = self.gate_looks
             fresh = workload.split(self.cases, vintage)
             legacy = workload.split(self.cases, 0).heldout
-            exam = workload.exam_cases(self.cases, (0, vintage) if vintage else (0,))
+            exam = workload.exam_cases(self.cases, workload.used_vintages(vintage))
             rep = gate.run_gate(self.conn, self.incumbent, cand, fresh.heldout, fresh.unseen,
                                 self.gold, self.teacher_cost_avg, self.rules,
                                 legacy_heldout=legacy, vintage=vintage, looks_used=looks_used)

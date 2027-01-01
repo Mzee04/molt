@@ -135,6 +135,25 @@ def test_vintage_zero_matches_original_split_and_later_vintage_is_fresh():
     exam = {c.id for c in workload.exam_cases(cases, (0, 1))}
     assert not ({c.id for c in serving.train} & exam)
     assert {c.id for c in a.heldout} <= exam and {c.id for c in fresh.heldout} <= exam
+    # After a second look, vintage 1 must stay out of training. Dropping it
+    # would leak questions the gate already used as a holdout.
+    later = workload.serving_split(cases, 2)
+    later_exam = {c.id for c in workload.exam_cases(cases, workload.used_vintages(2))}
+    v1 = {c.id for c in fresh.heldout}
+    assert v1 <= later_exam
+    assert not (v1 & {c.id for c in later.train})
+    assert workload.used_vintages(2) == (0, 1, 2)
+
+
+def test_loop_keeps_prior_holdout_vintages_off_the_exam_and_out_of_mistakes():
+    m = factory.build("sim", db_path=":memory:", batch=10_000)
+    v1 = workload.split(m.cases, 1).heldout[0]
+    m.gate_looks = 2
+    m.vintage = 2
+    m._apply_vintage()
+    assert v1.id in m._exam_ids
+    r = m.handle(v1.question)
+    assert r["exam_case"] and r["mistake_id"] is None
 
 
 def test_look_alpha_is_a_quarter_for_four_tries():
