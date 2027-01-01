@@ -289,7 +289,8 @@ class Molt:
             job = self.trainer.poll(self.job)
             if job.status != before:
                 self.store.event("training_status", run_id=job.run_id, status=job.status,
-                                 iterations_completed=job.iterations_completed, best_win_rate=job.best_win_rate)
+                                 iterations_completed=job.iterations_completed, best_win_rate=job.best_win_rate,
+                                 model=job.model)
             if not job.done:
                 self._save()
                 return {"status": job.status}
@@ -311,6 +312,7 @@ class Molt:
                 self.awaiting_candidate = job
                 self._save()
                 self.store.event("awaiting_endpoint", run_id=job.run_id, best_win_rate=job.best_win_rate,
+                                 model=job.model,
                                  note="AutoScientist finished. Serve the checkpoint on an OpenAI-compatible "
                                       "endpoint and attach it, then the gate runs.")
                 return {"status": "awaiting_endpoint"}
@@ -360,19 +362,26 @@ class Molt:
                         "per_family": rep.per_family, "failure_summary": rep.failure_summary,
                         "diagnostics": {"control_condition": rep.diagnostics.get("control_condition"),
                                         "collapsed_families": rep.diagnostics.get("collapsed_families")}})
-            self.gate_looks = looks_used
-            self.store.put("gate_looks", self.gate_looks)
-            self.vintage = self.gate_looks
-            self._apply_vintage()
+            error_refusal = bool(rep.errors) and rep.errors.get("error_rate", 0) > (
+                self.rules.max_error_rate if self.rules else 0.05)
+            if not error_refusal:
+                self.gate_looks = looks_used
+                self.store.put("gate_looks", self.gate_looks)
+                self.vintage = self.gate_looks
+                self._apply_vintage()
+            elif job is not None:
+                # The exam was not usable, so keep the finished run waiting for another gate.
+                self.awaiting_candidate = job
             self.store.event("gated", run_id=job.run_id if job else None, candidate=cand.name,
                              incumbent=self.incumbent.name, decision=rep.decision, reasons=rep.reasons,
                              heldout_incumbent=rep.heldout.incumbent_rate, heldout_candidate=rep.heldout.candidate_rate,
-                             p_value=rep.heldout.p_value, b=rep.heldout.b, c=rep.heldout.c,
+                             p_value=rep.heldout.p_value, p_display=rep.heldout.p_display,
+                             b=rep.heldout.b, c=rep.heldout.c,
                              unseen_incumbent=rep.unseen.incumbent_rate, unseen_candidate=rep.unseen.candidate_rate,
                              cost_incumbent=rep.incumbent_cost_per_task, cost_candidate=rep.candidate_cost_per_task,
                              per_family=rep.per_family, vintage=vintage, looks_used=looks_used,
                              alpha_used=rep.alpha_used, failure_summary=rep.failure_summary,
-                             exam_ids=[c.id for c in exam])
+                             exam_ids=[c.id for c in exam], errors=rep.errors)
             if rep.decision == "promote":
                 self.previous, self.incumbent = self.incumbent, cand
                 self.generation += 1
@@ -384,6 +393,9 @@ class Molt:
                 self.store.put("incumbent_spec", getattr(cand, "spec", None))
                 self._save()
                 self.store.event("promoted", model=cand.name, replaced=self.previous.name, monitor=self.monitor.to_dict())
+            elif rep.decision == "inconclusive":
+                self._save()
+                self.store.event("inconclusive", model=cand.name, kept=self.incumbent.name, reasons=rep.reasons)
             else:
                 self.store.event("rejected", model=cand.name, kept=self.incumbent.name)
             return {"status": "gated", "decision": rep.decision}

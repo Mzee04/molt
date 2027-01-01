@@ -27,7 +27,7 @@ def test_full_loop_in_sim_mode():
     k = kinds(m)
     assert k[0] == "started" and "training_started" in k and "gated" in k
     assert k.index("training_started") < k.index("gated")
-    assert any(x in k for x in ("promoted", "rejected"))
+    assert any(x in k for x in ("promoted", "rejected", "inconclusive"))
     st = m.status()
     assert st["stats"]["tasks"] == 300 and st["last_report"]["mode"] == "sim"
 

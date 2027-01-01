@@ -14,8 +14,9 @@ from collections import Counter
 
 WRONG_ROW_REASONS = frozenset({"wrong_result", "mismatch"})
 EXECUTION_REASONS = frozenset({
-    "no_sql", "unsafe", "sql_error", "timeout", "empty", "model_error",
+    "no_sql", "unsafe", "sql_error", "timeout", "empty",
 })
+ERROR_REASONS = frozenset({"model_error", "errored"})
 
 # A family is treated as collapsed when the candidate keeps at most this
 # share of the incumbent's right answers, and the incumbent had several.
@@ -26,9 +27,11 @@ SAME_ANSWER_SHARE = 0.8
 
 
 def failure_kind(reason: str | None, passed: bool = False) -> str:
-    """ok | wrong_rows | execution_failure."""
+    """ok | wrong_rows | execution_failure | errored."""
     if passed or reason == "ok":
         return "ok"
+    if reason in ERROR_REASONS:
+        return "errored"
     if reason in WRONG_ROW_REASONS:
         return "wrong_rows"
     return "execution_failure"
@@ -51,7 +54,7 @@ def _answer_key(row: dict, side: str) -> str:
 
 def failure_summary(per_case: list[dict], *, side: str = "candidate") -> dict:
     """Count why `side` failed, overall and per family."""
-    totals = {"ok": 0, "wrong_rows": 0, "execution_failure": 0}
+    totals = {"ok": 0, "wrong_rows": 0, "execution_failure": 0, "errored": 0}
     by_family: dict[str, dict] = {}
     by_reason: Counter = Counter()
     for row in per_case:
@@ -61,7 +64,8 @@ def failure_summary(per_case: list[dict], *, side: str = "candidate") -> dict:
         if kind != "ok":
             by_reason[reason] += 1
         fam = row.get("family") or "unknown"
-        slot = by_family.setdefault(fam, {"n": 0, "ok": 0, "wrong_rows": 0, "execution_failure": 0, "reasons": {}})
+        slot = by_family.setdefault(
+            fam, {"n": 0, "ok": 0, "wrong_rows": 0, "execution_failure": 0, "errored": 0, "reasons": {}})
         slot["n"] += 1
         slot[kind] = slot.get(kind, 0) + 1
         if kind != "ok":
@@ -72,6 +76,7 @@ def failure_summary(per_case: list[dict], *, side: str = "candidate") -> dict:
         "ok": totals["ok"],
         "wrong_rows": totals["wrong_rows"],
         "execution_failure": totals["execution_failure"],
+        "errored": totals["errored"],
         "reasons": dict(by_reason),
         "by_family": by_family,
     }

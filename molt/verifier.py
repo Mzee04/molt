@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import sys
 import time
 from dataclasses import dataclass, field
 
@@ -72,6 +73,22 @@ def _authorizer(action, *_):
     return sqlite3.SQLITE_OK if action in allowed else sqlite3.SQLITE_DENY
 
 
+def _allow_all_authorizer(*_):
+    return sqlite3.SQLITE_OK
+
+
+def clear_authorizer(conn: sqlite3.Connection) -> None:
+    """Drop the read-only authorizer.
+
+    Python 3.10's sqlite3.set_authorizer(None) does not restore the connection:
+    later statements fail with "not authorized". An allow-all callback does.
+    """
+    if sys.version_info < (3, 11):
+        conn.set_authorizer(_allow_all_authorizer)
+    else:
+        conn.set_authorizer(None)
+
+
 def run(conn: sqlite3.Connection, sql: str, timeout_s: float = TIMEOUT_S):
     """Execute read-only with a time limit. Returns (rows, error, ms)."""
     t0 = time.perf_counter()
@@ -91,7 +108,7 @@ def run(conn: sqlite3.Connection, sql: str, timeout_s: float = TIMEOUT_S):
         return None, str(e), (time.perf_counter() - t0) * 1000
     finally:
         conn.set_progress_handler(None, 0)
-        conn.set_authorizer(None)
+        clear_authorizer(conn)
 
 
 def _norm_cell(v):

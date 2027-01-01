@@ -2,3 +2,5 @@ fastapi>=0.110
 uvicorn>=0.27
 httpx>=0.27
 pydantic>=2
+# TODO: switch to PyPI `provegate>=0.3.0` once published.
+provegate @ git+https://github.com/Mzee04/provegate.git@main

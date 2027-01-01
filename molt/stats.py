@@ -19,6 +19,17 @@ def mcnemar_exact(b: int, c: int) -> float:
     return binom_two_sided(min(b, c), b + c)
 
 
+def format_p(p: float | None) -> str:
+    """Readable p-value for reports: scientific below 0.001, otherwise 4 significant digits."""
+    if p is None:
+        return "unknown"
+    if p == 0:
+        return "0"
+    if p < 0.001:
+        return f"{p:.2e}"
+    return f"{p:.4g}"
+
+
 def wilson(k: int, n: int, z: float = 1.959963984540054) -> tuple[float, float]:
     """Wilson score interval for a proportion."""
     if n == 0:

@@ -17,10 +17,10 @@ def test_promote_needs_gain_significance_and_no_regression():
     flat = pair([True] * 30, [True] * 30)
     assert decide(good, flat, GateRules())[0] == "promote"
     small = pair([False] * 1 + [True] * 60, [True] * 1 + [True] * 60)
-    assert decide(small, flat, GateRules())[0] == "reject"
+    assert decide(small, flat, GateRules())[0] == "inconclusive"
     noisy = pair([False] * 3 + [True] * 2 + [True] * 10, [True] * 3 + [False] * 2 + [True] * 10)
     d, reasons = decide(noisy, flat, GateRules())
-    assert d == "reject" and any("McNemar" in r and "not under" in r for r in reasons)
+    assert d == "inconclusive" and any("McNemar" in r and "not under" in r for r in reasons)
     worse = pair([True] * 20, [True] * 17 + [False] * 3)
     d, reasons = decide(good, worse, GateRules())
     assert d == "reject" and any("dropped" in r for r in reasons)

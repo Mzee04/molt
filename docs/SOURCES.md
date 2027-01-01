@@ -8,6 +8,7 @@ Read on 27 December 2026.
 - AutoScientist get (run fields): https://docs.adaptionlabs.ai/api/resources/autoscientist/methods/get
 - Download the model (LoRA checkpoint archive; no hosted endpoint described): https://docs.adaptionlabs.ai/autoscientist/download-the-model/
 - Supported models: https://docs.adaptionlabs.ai/autoscientist/supported-models/
+- Interpreting AutoScientist results (`best_win_rate` is the adapted model's win rate against its base): https://docs.adaptionlabs.ai/autoscientist/interpreting-results/
 - Inference quickstart (responses.create): https://docs.adaptionlabs.ai/inference-stacks/quickstart/
 - Hosted models and prices in credits per 1M tokens: https://docs.adaptionlabs.ai/inference-stacks/models/
 - AutoScientist API announcement: https://adaptionlabs.ai/blog/autoscientist-api
